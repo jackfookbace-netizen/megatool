@@ -23,9 +23,23 @@
             font-variant-numeric: tabular-nums;
         }
         [x-cloak] { display: none !important; }
+        /* Enterprise Theme #5: Dual-Rail Studio + Optional Dark Mode Skin (Appearance Only) */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.45); border-radius: 999px; }
+        body.ui-dark { background-color: #0B0F19 !important; color: #F1F5F9 !important; }
+        body.ui-dark .bg-white { background-color: #111827 !important; }
+        body.ui-dark .bg-slate-50, body.ui-dark .bg-slate-50\/50 { background-color: #0F172A !important; }
+        body.ui-dark .bg-slate-100 { background-color: #1E293B !important; }
+        body.ui-dark .text-slate-900, body.ui-dark .text-slate-800 { color: #F8FAFC !important; }
+        body.ui-dark .text-slate-700, body.ui-dark .text-slate-600 { color: #CBD5E1 !important; }
+        body.ui-dark .text-slate-500, body.ui-dark .text-slate-400 { color: #94A3B8 !important; }
+        body.ui-dark .border-slate-200, body.ui-dark .border-slate-200\/90, body.ui-dark .border-slate-100 { border-color: #1F2937 !important; }
+        body.ui-dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+        body.ui-dark select,
+        body.ui-dark textarea { background-color: #0F172A !important; color: #F8FAFC !important; border-color: #334155 !important; }
     </style>
 </head>
-<body class="bg-slate-50 text-slate-800 antialiased" x-data="app()">
+<body class="bg-slate-50 text-slate-800 antialiased" :class="uiDarkMode ? 'ui-dark' : ''" x-data="app()">
 
     <!-- Auth Modal / Screen (Show if not logged in) -->
     <div x-show="!currentUser && !checkingAuth" 
@@ -97,173 +111,241 @@
         </div>
     </div>
 
-    <!-- Main App Container -->
+    <!-- Main App Container (Theme #5: Multi-Shop Dual-Rail Brand Studio Outer Shell) -->
     <div x-show="currentUser" x-cloak>
+        <div class="min-h-screen flex">
 
-        <!-- Top Navigation Header -->
-        <header class="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-                <!-- Top-Left Interactive Store Switcher Logo -->
-                <div class="relative" x-data="{ openStoreMenu: false }" @click.outside="openStoreMenu = false">
-                    <div class="flex items-center space-x-3 cursor-pointer select-none py-1 px-2.5 -ml-2 rounded-2xl hover:bg-slate-100 transition-all border border-transparent hover:border-slate-200"
-                         @click="openStoreMenu = !openStoreMenu"
-                         title="คลิกเพื่อสลับร้านค้า หรือแก้ไขรายละเอียดร้านค้า">
-                        
-                        <!-- Shop Theme Icon -->
-                        <div class="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-md transition-all shrink-0"
-                             :class="activeShopId === 'shop_1' ? 'bg-gradient-to-tr from-orange-600 to-amber-500 shadow-orange-500/20' : 'bg-gradient-to-tr from-blue-600 to-indigo-500 shadow-blue-500/20'">
-                            <i :data-lucide="activeShopId === 'shop_1' ? 'wrench' : 'store'" class="w-5 h-5"></i>
-                        </div>
-
-                        <!-- Shop Name & Tag -->
-                        <div>
-                            <div class="flex items-center space-x-1.5">
-                                <h1 class="text-base font-bold text-slate-900 leading-none"
-                                    x-text="currentShop ? currentShop.name : 'MEGATOOL Hub'">
-                                </h1>
-                                <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 transition-transform duration-200"
-                                   :class="openStoreMenu ? 'rotate-180 text-orange-600' : ''"></i>
-                            </div>
-                            <p class="text-[11px] text-slate-500 mt-1 flex items-center space-x-1.5 leading-none">
-                                <span class="inline-block w-2 h-2 rounded-full" :class="activeShopId === 'shop_1' ? 'bg-emerald-500' : 'bg-blue-500'"></span>
-                                <span class="font-medium" x-text="currentShop ? currentShop.tag : 'ร้านหลัก / Official'"></span>
-                                <span class="text-slate-400 text-[10px]">· คลิกสลับร้าน</span>
-                            </p>
-                        </div>
-                    </div>
-
-                    <!-- Dropdown Menu for Switching & Editing Shops -->
-                    <div x-show="openStoreMenu" x-cloak
-                         class="absolute left-0 mt-2 w-80 bg-white rounded-3xl shadow-2xl border border-slate-200/90 py-2.5 z-50">
-                        <div class="px-4 py-2 border-b border-slate-100 flex items-center justify-between">
-                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">สลับร้านค้า Shopee (Multi-Shop)</span>
-                            <button @click.stop="openAddShopModal(); openStoreMenu = false" 
-                                    class="text-[11px] font-bold text-orange-600 hover:text-orange-700 flex items-center space-x-1 cursor-pointer">
-                                <i data-lucide="plus" class="w-3.5 h-3.5"></i>
-                                <span>+ เพิ่มร้าน</span>
-                            </button>
-                        </div>
-
-                        <div class="py-1">
-                            <template x-for="(shop, sId) in shops" :key="sId">
-                                <div class="px-2 py-1">
-                                    <div class="rounded-2xl p-2.5 transition-all flex items-center justify-between group cursor-pointer"
-                                         :class="activeShopId === sId ? 'bg-orange-50/80 border border-orange-200 shadow-xs' : 'hover:bg-slate-50 border border-transparent'"
-                                         @click="switchShop(sId); openStoreMenu = false">
-                                        
-                                        <div class="flex items-center space-x-2.5 min-w-0 pr-2">
-                                            <div class="w-8 h-8 rounded-xl flex items-center justify-center text-white shrink-0 text-xs font-bold"
-                                                 :class="sId === 'shop_1' ? 'bg-orange-500' : 'bg-blue-500'">
-                                                <i :data-lucide="sId === 'shop_1' ? 'wrench' : 'store'" class="w-4 h-4"></i>
-                                            </div>
-                                            <div class="min-w-0">
-                                                <div class="text-xs font-bold text-slate-800 truncate" x-text="shop.name"></div>
-                                                <div class="text-[10px] text-slate-400 truncate mt-0.5" 
-                                                     x-text="'กำไร ' + Math.round(shop.profit_margin * 100) + '% | ปก: ' + (shop.brand_display || shop.name)"></div>
-                                            </div>
-                                        </div>
-
-                                        <div class="flex items-center space-x-1 shrink-0" @click.stop>
-                                            <button @click.stop="openEditShopModal(shop); openStoreMenu = false" 
-                                                    title="แก้ไขชื่อร้านและรายละเอียดทั้งหมด"
-                                                    class="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-white transition-colors border border-transparent hover:border-slate-200 cursor-pointer">
-                                                <i data-lucide="settings" class="w-3.5 h-3.5"></i>
-                                            </button>
-                                            <i data-lucide="check-circle" class="w-4 h-4 text-orange-600 ml-1" x-show="activeShopId === sId"></i>
-                                        </div>
-                                    </div>
-                                </div>
-                            </template>
-                        </div>
-
-                        <div class="px-3 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-                            <span>เชื่อมสต็อก KTW อัตโนมัติ</span>
-                            <button @click="switchTab('dashboard'); openStoreMenu = false" class="text-orange-600 font-bold hover:underline cursor-pointer">
-                                ดูแดชบอร์ด
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Navigation Tabs -->
-                <nav class="hidden md:flex items-center space-x-1 bg-slate-100 p-1 rounded-2xl border border-slate-200">
-                    <button @click="switchTab('dashboard')"
-                            :class="activeTab === 'dashboard' ? 'bg-white text-orange-600 shadow-sm font-bold' : 'text-slate-600 hover:text-slate-900 font-medium'"
-                            class="px-4 py-2 rounded-xl text-xs transition-all flex items-center space-x-1.5">
-                        <i data-lucide="layout-dashboard" class="w-3.5 h-3.5"></i>
-                        <span>แดชบอร์ด</span>
-                    </button>
-                    <button @click="switchTab('catalog')"
-                            :class="activeTab === 'catalog' ? 'bg-white text-orange-600 shadow-sm font-bold' : 'text-slate-600 hover:text-slate-900 font-medium'"
-                            class="px-4 py-2 rounded-xl text-xs transition-all flex items-center space-x-1.5">
-                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                        <span>แคตตาล็อกสินค้า KTW</span>
-                    </button>
-                    <button @click="switchTab('listed')"
-                            :class="activeTab === 'listed' ? 'bg-white text-emerald-600 shadow-sm font-bold' : 'text-slate-600 hover:text-slate-900 font-medium'"
-                            class="px-4 py-2 rounded-xl text-xs transition-all flex items-center space-x-1.5">
-                        <i data-lucide="store" class="w-3.5 h-3.5"></i>
-                        <span>ขายอยู่บน Shopee</span>
-                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
-                              :class="activeTab === 'listed' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-700'"
-                              :title="getGroupedListedProducts().length + ' รายการสินค้าบน Shopee (รวม ' + listedProducts.length + ' SKU)'"
-                              x-text="listedViewMode === 'grouped' ? getGroupedListedProducts().length : listedProducts.length"></span>
-                    </button>
-                </nav>
-
-                <!-- Right Actions -->
-                <div class="flex items-center space-x-2 sm:space-x-3">
-
-                    <template x-if="currentUser">
-                        <div class="flex items-center space-x-2">
-                            <div class="px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 bg-orange-50 text-orange-700 border-orange-200">
-                                <i data-lucide="user-check" class="w-3.5 h-3.5"></i>
-                                <span class="hidden sm:inline" x-text="currentUser.email || currentUser.name"></span>
-                                <span class="sm:hidden font-mono">Jack</span>
-                            </div>
-
-                            <button @click="logout()" title="ออกจากระบบ"
-                                    class="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-all border border-slate-200">
-                                <i data-lucide="log-out" class="w-4 h-4"></i>
+            <!-- RAIL 1: Far-Left Instant Multi-Shop Icon Switcher (Desktop) -->
+            <aside class="hidden md:flex w-16 shrink-0 flex-col items-center justify-between py-3.5 sticky top-0 h-screen z-40 select-none"
+                   style="background:#0F172A; border-right:1px solid #1E293B;">
+                <div class="flex flex-col items-center gap-2.5 w-full">
+                    <template x-for="(shop, sId) in shops" :key="sId">
+                        <div class="relative flex items-center justify-center w-full">
+                            <div x-show="activeShopId === sId"
+                                 class="absolute left-0 w-1 h-7 rounded-r-full bg-white"></div>
+                            <button @click="switchShop(sId)"
+                                    :title="shop.name + ' (' + Math.round((shop.profit_margin || 0.15) * 100) + '%)'"
+                                    class="w-10 h-10 rounded-xl font-extrabold text-sm text-white flex items-center justify-center cursor-pointer transition-all hover:scale-105"
+                                    :style="`background:${getShopBrandTheme(sId).primary}; opacity:${activeShopId === sId ? 1 : 0.68}; box-shadow:${activeShopId === sId ? '0 0 0 2.5px #FFFFFF' : 'none'};`"
+                                    x-text="(shop.name || 'S').trim().charAt(0).toUpperCase()">
                             </button>
                         </div>
                     </template>
 
-                    <!-- Queue Counter Button -->
-                    <button @click="openQueueModal()" 
-                            class="relative px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all flex items-center space-x-1.5">
-                        <i data-lucide="shopping-bag" class="w-4 h-4"></i>
-                        <span class="hidden sm:inline">ตะกร้าลงขาย</span>
-                        <span class="bg-white text-orange-600 px-1.5 py-0.5 rounded-full text-[10px] font-bold" x-text="selectedItems.length"></span>
+                    <div class="w-8 h-px bg-slate-700 my-1"></div>
+
+                    <button @click="openAddShopModal()"
+                            title="เพิ่มร้านค้าใหม่ (Multi-Shop)"
+                            class="w-10 h-10 rounded-xl border border-dashed border-slate-600 text-slate-400 hover:text-white hover:border-slate-400 flex items-center justify-center text-lg font-bold cursor-pointer transition">
+                        +
                     </button>
                 </div>
-            </div>
-            
-            <!-- Mobile Tab Bar -->
-            <div class="md:hidden flex items-center justify-around border-t border-slate-100 bg-slate-50 px-2 py-1.5 text-xs">
-                <button @click="switchTab('dashboard')"
-                        :class="activeTab === 'dashboard' ? 'text-orange-600 font-bold' : 'text-slate-500 font-medium'"
-                        class="flex items-center space-x-1 py-1 px-2">
-                    <i data-lucide="layout-dashboard" class="w-4 h-4"></i>
-                    <span>แดชบอร์ด</span>
-                </button>
-                <button @click="switchTab('catalog')"
-                        :class="activeTab === 'catalog' ? 'text-orange-600 font-bold' : 'text-slate-500 font-medium'"
-                        class="flex items-center space-x-1 py-1 px-2">
-                    <i data-lucide="search" class="w-4 h-4"></i>
-                    <span>แคตตาล็อก</span>
-                </button>
-                <button @click="switchTab('listed')"
-                        :class="activeTab === 'listed' ? 'text-emerald-600 font-bold' : 'text-slate-500 font-medium'"
-                        class="flex items-center space-x-1 py-1 px-2">
-                    <i data-lucide="store" class="w-4 h-4"></i>
-                    <span>ขายอยู่ (<span x-text="listedProducts.length"></span>)</span>
-                </button>
-            </div>
-        </header>
 
-        <!-- Main Content Area -->
-        <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                <div class="flex flex-col items-center gap-2.5">
+                    <button @click="toggleUiDarkMode()"
+                            :title="uiDarkMode ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'"
+                            class="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center text-base cursor-pointer transition">
+                        <span x-text="uiDarkMode ? '☀️' : '🌙'"></span>
+                    </button>
+                    <button @click="logout()"
+                            title="ออกจากระบบ"
+                            class="w-10 h-10 rounded-xl bg-slate-800/80 hover:bg-rose-600 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer transition">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+                    </button>
+                </div>
+            </aside>
+
+            <!-- RAIL 2: Shop-Specific Navigation Sidebar (Desktop, Collapsible) -->
+            <aside x-show="!uiNavCollapsed"
+                   class="hidden md:flex w-60 shrink-0 flex-col justify-between p-3.5 sticky top-0 h-screen z-30 transition-colors"
+                   :style="`background:${uiDarkMode ? getShopBrandTheme(activeShopId).darkBg : getShopBrandTheme(activeShopId).soft}; border-right:1px solid ${uiDarkMode ? '#1F2937' : getShopBrandTheme(activeShopId).border};`">
+                <div class="space-y-4 overflow-y-auto">
+                    <!-- Active Shop Identity Card -->
+                    <div class="p-3 rounded-2xl transition-colors"
+                         :style="`background:${uiDarkMode ? 'rgba(15,23,42,0.85)' : '#FFFFFF'}; border:1px solid ${uiDarkMode ? '#334155' : getShopBrandTheme(activeShopId).border};`">
+                        <div class="flex items-start justify-between gap-2">
+                            <div class="min-w-0">
+                                <div class="text-[10px] font-bold uppercase tracking-wider"
+                                     :style="`color:${getShopBrandTheme(activeShopId).primary};`">กำลังจัดการร้าน</div>
+                                <div class="text-sm font-extrabold truncate mt-0.5"
+                                     :style="`color:${uiDarkMode ? '#F8FAFC' : '#0F172A'};`"
+                                     x-text="currentShop ? currentShop.name : 'MEGATOOL Hub'"></div>
+                                <div class="text-[11px] truncate mt-0.5"
+                                     :style="`color:${uiDarkMode ? '#94A3B8' : '#64748B'};`"
+                                     x-text="currentShop ? (currentShop.tag || ('กำไร ' + Math.round((currentShop.profit_margin || 0.15) * 100) + '%')) : 'ร้านหลัก / Official'"></div>
+                            </div>
+                            <button @click="currentShop && openEditShopModal(currentShop)"
+                                    title="ตั้งค่าและแก้ไขข้อมูลร้านค้า"
+                                    class="p-1.5 rounded-lg hover:bg-slate-100/80 text-slate-400 hover:text-slate-700 transition cursor-pointer shrink-0">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3"/></svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Primary Vertical Navigation -->
+                    <nav class="space-y-1.5 text-xs">
+                        <button @click="switchTab('dashboard')"
+                                class="w-full px-3 py-2.5 rounded-xl flex items-center justify-between font-semibold transition cursor-pointer text-left"
+                                :style="activeTab === 'dashboard' ? `background:${getShopBrandTheme(activeShopId).primary}; color:#FFFFFF;` : `color:${uiDarkMode ? '#E2E8F0' : '#334155'};`">
+                            <span class="flex items-center gap-2.5">
+                                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+                                <span>แดชบอร์ดภาพรวม</span>
+                            </span>
+                        </button>
+
+                        <button @click="switchTab('catalog')"
+                                class="w-full px-3 py-2.5 rounded-xl flex items-center justify-between font-semibold transition cursor-pointer text-left"
+                                :style="activeTab === 'catalog' ? `background:${getShopBrandTheme(activeShopId).primary}; color:#FFFFFF;` : `color:${uiDarkMode ? '#E2E8F0' : '#334155'};`">
+                            <span class="flex items-center gap-2.5">
+                                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path stroke-linecap="round" d="M21 21l-4.35-4.35"/></svg>
+                                <span>แคตตาล็อก KTW</span>
+                            </span>
+                            <span class="text-[10px] px-1.5 py-0.5 rounded-md font-bold"
+                                  :style="activeTab === 'catalog' ? 'background:rgba(255,255,255,0.22); color:#FFFFFF;' : `background:${uiDarkMode ? '#1F2937' : '#FFFFFF'}; color:${uiDarkMode ? '#94A3B8' : '#64748B'};`">96.2k</span>
+                        </button>
+
+                        <button @click="openQueueModal()"
+                                class="w-full px-3 py-2.5 rounded-xl flex items-center justify-between font-semibold transition cursor-pointer text-left hover:opacity-90"
+                                :style="`color:${uiDarkMode ? '#E2E8F0' : '#334155'};`">
+                            <span class="flex items-center gap-2.5">
+                                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4zM3 6h18M16 10a4 4 0 01-8 0"/></svg>
+                                <span>ตะกร้าลงขาย &amp; แต่งปก</span>
+                            </span>
+                            <span class="text-[10px] px-2 py-0.5 rounded-full font-bold text-white tabular-nums"
+                                  :style="`background:${getShopBrandTheme(activeShopId).primary};`"
+                                  x-text="selectedItems.length"></span>
+                        </button>
+
+                        <button @click="switchTab('listed')"
+                                class="w-full px-3 py-2.5 rounded-xl flex items-center justify-between font-semibold transition cursor-pointer text-left"
+                                :style="activeTab === 'listed' ? `background:${getShopBrandTheme(activeShopId).primary}; color:#FFFFFF;` : `color:${uiDarkMode ? '#E2E8F0' : '#334155'};`">
+                            <span class="flex items-center gap-2.5">
+                                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+                                <span>ขายอยู่บน Shopee</span>
+                            </span>
+                            <span class="text-[10px] px-1.5 py-0.5 rounded-md font-bold tabular-nums"
+                                  :style="activeTab === 'listed' ? 'background:rgba(255,255,255,0.22); color:#FFFFFF;' : `background:${uiDarkMode ? '#1F2937' : '#FFFFFF'}; color:${uiDarkMode ? '#34D399' : '#059669'};`"
+                                  :title="getGroupedListedProducts().length + ' รายการสินค้าบน Shopee (รวม ' + listedProducts.length + ' SKU)'"
+                                  x-text="listedViewMode === 'grouped' ? getGroupedListedProducts().length : listedProducts.length"></span>
+                        </button>
+                    </nav>
+                </div>
+
+                <!-- Bottom Sidebar Status Card -->
+                <div class="p-3 rounded-xl text-[11px] space-y-1"
+                     :style="`background:${uiDarkMode ? '#111827' : '#FFFFFF'}; border:1px solid ${uiDarkMode ? '#1F2937' : getShopBrandTheme(activeShopId).border};`">
+                    <div class="flex items-center justify-between font-bold"
+                         :style="`color:${uiDarkMode ? '#F8FAFC' : '#0F172A'};`">
+                        <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-500"></span> ระบบพร้อมทำงาน</span>
+                        <span class="text-[10px]" :style="`color:${getShopBrandTheme(activeShopId).primary};`">v6hd</span>
+                    </div>
+                    <div class="text-[10px]" :style="`color:${uiDarkMode ? '#94A3B8' : '#64748B'};`">คลิกไอคอนซ้ายสุดเพื่อสลับร้านได้ทันที</div>
+                </div>
+            </aside>
+
+            <!-- RIGHT WORKSPACE COLUMN (Slim Sticky Header + Original Main Content Untouched) -->
+            <div class="flex-1 flex flex-col min-w-0">
+                <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
+                    <div class="px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <!-- Desktop Collapse Sidebar Button -->
+                            <button @click="uiNavCollapsed = !uiNavCollapsed"
+                                    title="พับ/กางแถบเมนูด้านข้าง"
+                                    class="hidden md:inline-flex p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition cursor-pointer shrink-0">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+                            </button>
+
+                            <!-- Mobile Store Switcher Dropdown -->
+                            <div class="md:hidden relative" x-data="{ openStoreMenu: false }" @click.outside="openStoreMenu = false">
+                                <button @click="openStoreMenu = !openStoreMenu"
+                                        class="flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold">
+                                    <span class="w-6 h-6 rounded-lg text-white flex items-center justify-center text-[11px] font-extrabold"
+                                          :style="`background:${getShopBrandTheme(activeShopId).primary};`"
+                                          x-text="(currentShop?.name || 'M').trim().charAt(0).toUpperCase()"></span>
+                                    <span class="truncate max-w-[110px]" x-text="currentShop ? currentShop.name : 'MEGATOOL'"></span>
+                                    <span class="text-slate-400">▾</span>
+                                </button>
+                                <div x-show="openStoreMenu" x-cloak
+                                     class="absolute left-0 mt-2 w-64 bg-white rounded-2xl shadow-2xl border border-slate-200 py-2 z-50">
+                                    <div class="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between text-[11px]">
+                                        <span class="font-bold text-slate-400">สลับร้านค้า</span>
+                                        <button @click.stop="openAddShopModal(); openStoreMenu = false" class="font-bold text-orange-600">+ เพิ่มร้าน</button>
+                                    </div>
+                                    <template x-for="(shop, sId) in shops" :key="sId">
+                                        <button @click="switchShop(sId); openStoreMenu = false"
+                                                class="w-full px-3 py-2 text-left text-xs flex items-center justify-between hover:bg-slate-50">
+                                            <span class="font-bold truncate" x-text="shop.name"></span>
+                                            <span x-show="activeShopId === sId" class="font-bold" :style="`color:${getShopBrandTheme(sId).primary};`">✓</span>
+                                        </button>
+                                    </template>
+                                </div>
+                            </div>
+
+                            <!-- Active Shop Dot + Contextual Title -->
+                            <span class="hidden md:inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                  :style="`background:${getShopBrandTheme(activeShopId).primary};`"></span>
+                            <h1 class="hidden sm:block text-sm font-extrabold text-slate-900 truncate">
+                                <span x-text="currentShop ? currentShop.name : 'MEGATOOL Hub'"></span>
+                                <span class="font-normal text-slate-400 mx-1.5">/</span>
+                                <span class="font-semibold text-slate-600"
+                                      x-text="activeTab === 'dashboard' ? 'แดชบอร์ดภาพรวม' : (activeTab === 'catalog' ? 'แคตตาล็อกสินค้า KTW' : 'ขายอยู่บน Shopee')"></span>
+                            </h1>
+                        </div>
+
+                        <!-- Right Quick Actions -->
+                        <div class="flex items-center space-x-2 sm:space-x-2.5 shrink-0">
+                            <template x-if="currentUser">
+                                <div class="hidden lg:flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                                    <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                                    <span x-text="currentUser.email || currentUser.name"></span>
+                                </div>
+                            </template>
+
+                            <button @click="toggleUiDarkMode()"
+                                    :title="uiDarkMode ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'"
+                                    class="md:hidden p-2 rounded-xl border border-slate-200 text-xs cursor-pointer">
+                                <span x-text="uiDarkMode ? '☀️' : '🌙'"></span>
+                            </button>
+
+                            <button @click="openQueueModal()"
+                                    class="relative px-3.5 py-2 text-white rounded-xl text-xs font-bold shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer hover:opacity-95"
+                                    :style="`background:${getShopBrandTheme(activeShopId).primary};`">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4zM3 6h18M16 10a4 4 0 01-8 0"/></svg>
+                                <span class="hidden sm:inline">ตะกร้าลงขาย</span>
+                                <span class="bg-white px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums"
+                                      :style="`color:${getShopBrandTheme(activeShopId).primary};`"
+                                      x-text="selectedItems.length"></span>
+                            </button>
+
+                            <button @click="logout()" title="ออกจากระบบ"
+                                    class="md:hidden p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-all border border-slate-200">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Mobile Tab Bar -->
+                    <div class="md:hidden flex items-center justify-around border-t border-slate-100 bg-slate-50 px-2 py-1.5 text-xs">
+                        <button @click="switchTab('dashboard')"
+                                :style="activeTab === 'dashboard' ? `color:${getShopBrandTheme(activeShopId).primary}; font-weight:700;` : ''"
+                                class="flex items-center space-x-1 py-1 px-2 text-slate-500">
+                            <span>แดชบอร์ด</span>
+                        </button>
+                        <button @click="switchTab('catalog')"
+                                :style="activeTab === 'catalog' ? `color:${getShopBrandTheme(activeShopId).primary}; font-weight:700;` : ''"
+                                class="flex items-center space-x-1 py-1 px-2 text-slate-500">
+                            <span>แคตตาล็อก</span>
+                        </button>
+                        <button @click="switchTab('listed')"
+                                :style="activeTab === 'listed' ? `color:${getShopBrandTheme(activeShopId).primary}; font-weight:700;` : ''"
+                                class="flex items-center space-x-1 py-1 px-2 text-slate-500">
+                            <span>ขายอยู่ (<span x-text="listedProducts.length"></span>)</span>
+                        </button>
+                    </div>
+                </header>
+
+                <!-- Main Content Area (100% Original Internal Views Preserved Untouched) -->
+                <main class="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
 
             <!-- TAB 1: DASHBOARD VIEW -->
             <div x-show="activeTab === 'dashboard'" x-cloak class="space-y-6">
@@ -1582,7 +1664,9 @@
                 </div>
             </div>
 
-        </main>
+                </main>
+            </div>
+        </div>
 
         <!-- MODAL: FULL PRODUCT DETAIL (CLICK ANY ITEM TO VIEW ALL WAREHOUSE DETAILS) -->
         <div x-show="showDetailModal" 
@@ -3575,6 +3659,25 @@
                 activeCustomCoverUrl: null,
 
                 // Multi-Shop State
+                uiDarkMode: localStorage.getItem('megatool_ui_dark') === '1',
+                uiNavCollapsed: false,
+                toggleUiDarkMode() {
+                    this.uiDarkMode = !this.uiDarkMode;
+                    try { localStorage.setItem('megatool_ui_dark', this.uiDarkMode ? '1' : '0'); } catch (e) {}
+                },
+                getShopBrandTheme(sId) {
+                    const id = String(sId || this.activeShopId || 'shop_1');
+                    if (id === 'shop_1') return { primary: '#DC2626', soft: '#FEF2F2', border: '#FECACA', darkBg: '#1C1012' };
+                    if (id === 'shop_2') return { primary: '#0F3E68', soft: '#EFF6FF', border: '#BFDBFE', darkBg: '#0E1726' };
+                    const palette = [
+                        { primary: '#EA580C', soft: '#FFF7ED', border: '#FED7AA', darkBg: '#1D140E' },
+                        { primary: '#059669', soft: '#ECFDF5', border: '#A7F3D0', darkBg: '#0E1C17' },
+                        { primary: '#7C3AED', soft: '#F5F3FF', border: '#DDD6FE', darkBg: '#161124' }
+                    ];
+                    let hash = 0;
+                    for (let i = 0; i < id.length; i++) hash = ((hash << 5) - hash) + id.charCodeAt(i);
+                    return palette[Math.abs(hash) % palette.length];
+                },
                 shops: {},
                 showShopModal: false,
                 savingShop: false,
