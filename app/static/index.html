@@ -3522,10 +3522,17 @@
                             </template>
 
                             <!-- Empty Search / Empty Cart State -->
-                            <template x-if="selectedItems.length === 0">
+                            <template x-if="selectedItems.length === 0 && loadingCart">
+                                <div class="text-center py-16 text-slate-400 text-xs flex flex-col items-center justify-center space-y-2">
+                                    <div class="w-12 h-12 rounded-2xl bg-orange-50 text-orange-500 flex items-center justify-center text-xl animate-pulse">⏳</div>
+                                    <div class="font-bold text-slate-700 text-sm">กำลังโหลดสินค้าในตะกร้า...</div>
+                                    <div>กำลังซิงก์รายการสินค้าและราคาทุนล่าสุดจากฐานข้อมูลครับ</div>
+                                </div>
+                            </template>
+                            <template x-if="selectedItems.length === 0 && !loadingCart">
                                 <div class="text-center py-16 text-slate-400 text-xs flex flex-col items-center justify-center space-y-2">
                                     <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center text-xl">🛒</div>
-                                    <div class="font-bold text-slate-600 text-sm">ยังไม่มีสินค้าในตะกร้า</div>
+                                    <div class="font-bold text-slate-600 text-sm">ยังไม่มีสินค้าในตะกร้า (<span x-text="shopName"></span>)</div>
                                     <div>คลิกปุ่ม "ใส่ตะกร้า" ที่หน้ารายการสินค้าเพื่อเริ่มเตรียมลงขายครับ</div>
                                 </div>
                             </template>
@@ -3650,6 +3657,8 @@
                 ],
                 selectedItems: [],
                 showQueueModal: false,
+                loadingCart: false,
+                cartLoadedForShop: null,
                 syncingCartCosts: false,
                 cartFullscreen: false,
                 cartCollapsedGroups: {},
@@ -3806,11 +3815,11 @@
                     if (this.currentUser) {
                         await this.fetchShops();
                         this.shopName = (this.currentShop && this.currentShop.brand_display) || (this.activeShopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL');
-                        await this.fetchListed();
                         this.fetchDashboardStats();
                         this.search();
                         await Promise.all([
                             this.fetchCartForShop(this.activeShopId || 'shop_1'),
+                            this.fetchListed(),
                             fetch('/api/image-orders').then(r => r.ok ? r.json() : null).then(data => {
                                 if (data && data.orders) {
                                     localStorage.setItem('megatool_image_orders', JSON.stringify(data.orders));
@@ -3873,6 +3882,8 @@
                 },
 
                 async fetchCartForShop(shopId) {
+                    const targetShop = shopId || this.activeShopId || 'shop_1';
+                    this.loadingCart = true;
                     try {
                         fetch('/api/saved-covers')
                             .then(r => r.ok ? r.json() : null)
@@ -3890,19 +3901,22 @@
                             })
                             .catch(() => {});
 
-                        const res = await fetch(`/api/cart?shop_id=${shopId}`);
+                        const res = await fetch(`/api/cart?shop_id=${encodeURIComponent(targetShop)}`);
                         const data = await res.json();
                         if (data && data.success && Array.isArray(data.items)) {
                             this.selectedItems = data.items;
+                            this.cartLoadedForShop = targetShop;
                             this.normalizeCartItems();
                             localStorage.setItem('megatool_selected_items', JSON.stringify(this.selectedItems));
-                            localStorage.setItem(`cart_${shopId}`, JSON.stringify(this.selectedItems));
+                            localStorage.setItem(`cart_${targetShop}`, JSON.stringify(this.selectedItems));
                             this.backfillCartImages();
                             this.syncCartKtwCosts(false);
                             return;
                         }
                     } catch (e) {
                         console.error('Error fetching cart for shop:', e);
+                    } finally {
+                        this.loadingCart = false;
                     }
                 },
 
@@ -5766,11 +5780,15 @@ toggleListedSort(field) {
                     this.$nextTick(() => lucide.createIcons());
                 },
 
-                openQueueModal() {
+                async openQueueModal() {
+                    this.showQueueModal = true;
+                    const sid = this.activeShopId || 'shop_1';
+                    if (this.cartLoadedForShop !== sid && !this.loadingCart) {
+                        await this.fetchCartForShop(sid);
+                    }
                     this.normalizeCartItems();
                     this.backfillCartImages();
                     this.syncParentTitleIfNeeded();
-                    this.showQueueModal = true;
                     this.syncCartKtwCosts(false);
                     this.$nextTick(() => lucide.createIcons());
                 },

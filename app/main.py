@@ -437,8 +437,17 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
             items = cdata.get(shop_id, [])
             listed_map = get_all_listed(shop_id=shop_id or "shop_1", refresh_stock=False)
             from app.ktw_service import get_product_detail, extract_product_images, prefetch_product_details
-            cart_skus = [it.get("sku") for it in items if it.get("sku")]
-            prefetch_product_details(cart_skus)
+            # Only fetch KTW product details for items actually missing cost_price or images (keeps GET /api/cart instant!)
+            need_detail_skus = [
+                (it.get("sku") or "").strip()
+                for it in items
+                if isinstance(it, dict) and (it.get("sku") or "").strip() and (
+                    float(it.get("cost_price") or 0) <= 0
+                    or not (it.get("all_images") or [])
+                )
+            ]
+            if need_detail_skus:
+                prefetch_product_details(need_detail_skus)
             # Load online image orders database
             orders_file = "app/data/image_orders.json"
             image_orders_db = {}
@@ -449,6 +458,7 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
                 except Exception:
                     pass
 
+            need_detail_set = set(need_detail_skus)
             cost_changed = False
             for it in items:
                 sku = (it.get("sku") or "").strip()
@@ -461,8 +471,8 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
                     it["template_type"] = "auto_spec"
 
                 # Ensure all_images and selected_images respect online custom image order
-                detail = get_product_detail(sku) or {}
-                raw_imgs = extract_product_images(detail)
+                detail = (get_product_detail(sku) or {}) if sku in need_detail_set else {}
+                raw_imgs = extract_product_images(detail) if detail else list(it.get("all_images") or [])
                 saved_order = it.get("custom_image_order") or image_orders_db.get(sku)
                 if saved_order and isinstance(saved_order, list):
                     it["custom_image_order"] = saved_order
