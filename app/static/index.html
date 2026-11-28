@@ -2948,11 +2948,7 @@
                                         <span class="font-bold text-xs tracking-wide text-white">ภาพรวม & สรุปกำไรตะกร้า</span>
                                     </div>
                                     <div class="flex items-center space-x-1.5">
-                                        <button type="button" @click="syncCartKtwCosts(true)" :disabled="syncingCartCosts || selectedItems.length === 0"
-                                                title="ดึงราคาทุน KTW ล่าสุดให้สินค้าทุกตัวในตะกร้า"
-                                                class="text-[9px] bg-indigo-600/80 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold px-2 py-0.5 rounded-full border border-indigo-400/50 transition-all cursor-pointer">
-                                            <span x-text="syncingCartCosts ? '⏳ กำลังดึงทุน...' : '🔄 ดึงทุน KTW'"></span>
-                                        </button>
+                                        <span x-show="syncingCartCosts" class="text-[9px] text-sky-300 font-bold animate-pulse">⏳ กำลังโหลดทุน KTW...</span>
                                         <label class="text-[9px] bg-slate-700/70 text-slate-200 font-mono px-1.5 py-0.5 rounded-full border border-slate-600/50 inline-flex items-center space-x-1"
                                                title="ปรับ % ค่าธรรมเนียม Shopee เพื่อคำนวณกำไร">
                                             <span>หัก</span>
@@ -3280,10 +3276,9 @@
                                                             </div>
                                                         </template>
                                                         <template x-if="(parseFloat(batch.item.cost_price) || 0) <= 0">
-                                                            <button type="button" @click="syncCartKtwCosts(false)"
-                                                                    class="text-[10px] font-bold px-2 py-0.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 cursor-pointer transition-all">
-                                                                <span x-text="syncingCartCosts ? '⏳ กำลังดึงราคาทุน KTW...' : '🔄 กดดึงทุน KTW เพื่อดูกำไร'"></span>
-                                                            </button>
+                                                            <div class="text-[10px] font-medium px-2 py-0.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-500">
+                                                                <span x-text="syncingCartCosts ? '⏳ กำลังโหลดราคาทุน KTW...' : 'ไม่พบราคาทุนในระบบ KTW'"></span>
+                                                            </div>
                                                         </template>
                                                     </div>
                                                 </div>
@@ -3490,10 +3485,9 @@
                                                                             </div>
                                                                         </template>
                                                                         <template x-if="(parseFloat(sub.item.cost_price) || 0) <= 0">
-                                                                            <button type="button" @click="syncCartKtwCosts(false)"
-                                                                                    class="text-[9px] font-bold px-1.5 py-0.2 rounded border border-amber-200 bg-amber-50 text-amber-800 cursor-pointer">
-                                                                                <span x-text="syncingCartCosts ? '⏳ ดึงทุน...' : '🔄 ดึงทุน KTW'"></span>
-                                                                            </button>
+                                                                            <div class="text-[9px] font-medium px-1.5 py-0.2 rounded border border-slate-200 bg-slate-50 text-slate-500">
+                                                                                <span x-text="syncingCartCosts ? '⏳ กำลังโหลดทุน...' : 'ไม่มีราคาทุน KTW'"></span>
+                                                                            </div>
                                                                         </template>
                                                                     </div>
                                                                     <button @click="removeItemFromQueue(sub.item.sku)" class="text-slate-300 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 cursor-pointer" title="ลบรุ่นนี้ออกจากกลุ่ม">
@@ -3904,6 +3898,7 @@
                             localStorage.setItem('megatool_selected_items', JSON.stringify(this.selectedItems));
                             localStorage.setItem(`cart_${shopId}`, JSON.stringify(this.selectedItems));
                             this.backfillCartImages();
+                            this.syncCartKtwCosts(false);
                             return;
                         }
                     } catch (e) {

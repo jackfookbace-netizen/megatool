@@ -449,6 +449,7 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
                 except Exception:
                     pass
 
+            cost_changed = False
             for it in items:
                 sku = (it.get("sku") or "").strip()
                 # Ensure default template is always True (MEGATOOL frame by default)
@@ -494,10 +495,22 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
                     it["shopee_title"] = rec_seo
                     it["has_custom_seo_title"] = False
                 if not it.get("cost_price") or float(it.get("cost_price") or 0) <= 0:
-                    if sku.upper() in DEALER_MASTER_COSTS:
+                    pr = detail.get("price") if isinstance(detail, dict) else None
+                    ktw_cost = float(pr.get("value") or 0) if isinstance(pr, dict) else 0.0
+                    if ktw_cost > 0:
+                        it["cost_price"] = round(ktw_cost, 2)
+                        cost_changed = True
+                    elif sku.upper() in DEALER_MASTER_COSTS:
                         it["cost_price"] = DEALER_MASTER_COSTS[sku.upper()]["cost"]
+                        cost_changed = True
                     elif sku in listed_map and listed_map[sku].get("cost_price"):
                         it["cost_price"] = listed_map[sku]["cost_price"]
+                        cost_changed = True
+
+            if cost_changed:
+                cdata[shop_id or "shop_1"] = items
+                save_json_store("cart.json", cdata)
+
             return {"success": True, "items": items}
         except Exception as e:
             print("Error reading cart.json:", e)
