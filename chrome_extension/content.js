@@ -291,78 +291,162 @@ async function fetchViaShopeeApi() {
   return { shopId, productCount: rawProductsCount.count, items: collected, source: 'api' };
 }
 
-function findFullProductRow(linkEl, itemId) {
-  // Climb up until we reach the full row containing BOTH this product AND its ฿ price column (without swallowing other products!)
+function findFullProductCard(linkEl) {
+  // Climb to the HIGHEST ancestor that still contains ONLY this 1 product link
+  // (so it includes BOTH the parent header row AND all child variation SKU sub-rows!)
   let cur = linkEl;
-  let best = linkEl.closest('tr, [class*="product-list-row"], [class*="table-row"], .product-list-item, [class*="product-item"]') || linkEl.parentElement;
-  for (let depth = 0; depth < 9 && cur && cur.parentElement; depth++) {
+  let best = linkEl.closest('tr, [class*="product-list-row"], [class*="product-list-item"], [class*="table-row"]') || linkEl.parentElement;
+  for (let depth = 0; depth < 12 && cur && cur.parentElement; depth++) {
     const parent = cur.parentElement;
-    if (parent.tagName === 'BODY' || parent.tagName === 'TABLE' || parent.tagName === 'TBODY') break;
+    if (!parent || parent.tagName === 'BODY' || parent.tagName === 'HTML') break;
     const prodLinks = Array.from(parent.querySelectorAll('a[href*="/portal/product/"]'));
     const uniqueIds = new Set(
       prodLinks.map(el => (el.getAttribute('href') || '').match(/\/portal\/product\/(\d{6,15})/)?.[1]).filter(Boolean)
     );
     if (uniqueIds.size > 1) break;
+    // Also stop if parent holds multiple distinct "รหัสสินค้า:" blocks
+    const idMatches = (parent.innerText || '').match(/รหัสสินค้า\s*[:：]\s*\d{6,15}/g) || [];
+    if (idMatches.length > 1) break;
     best = parent;
-    if (/฿\s*[\d,]+/.test(parent.innerText || '')) {
-      // Found the row container that includes the price column!
-      return parent;
-    }
     cur = parent;
   }
   return best;
 }
 
-function scrapeVisibleDom(shopIdFallback) {
+function findVariationSubRow(skuNode, cardRoot) {
+  // Climb from a text/element node containing "เลข SKU:" up to its variation row containing its own ฿ price
+  let cur = skuNode;
+  let best = skuNode;
+  for (let depth = 0; depth < 8 && cur && cur !== cardRoot; depth++) {
+    const txt = cur.innerText || '';
+    const skuCount = (txt.match(/เลข\s*SKU\s*[:：]/gi) || []).length;
+    if (skuCount > 1) break;
+    best = cur;
+    if (/฿\s*[\d,]+/.test(txt)) return cur;
+    cur = cur.parentElement;
+  }
+  return best;
+}
+
+async function expandAllHiddenSkus() {
+  // Auto-click Shopee's "ดู SKU อื่น (X SKU)" / "View More" buttons so collapsed variations appear in DOM
+  const btns = Array.from(document.querySelectorAll('button, a, div, span')).filter(el => {
+    const t = (el.innerText || '').trim();
+    return el.children.length <= 2 && (/^ดู\s*SKU\s*อื่น/i.test(t) || /^View\s*More/i.test(t) || /^แสดงเพิ่ม/i.test(t));
+  });
+  if (btns.length === 0) return;
+  for (const b of btns) {
+    try { b.click(); } catch (e) {}
+  }
+  await new Promise(r => setTimeout(r, 450));
+}
+
+async function scrapeVisibleDom(shopIdFallback) {
+  await expandAllHiddenSkus();
   const items = [];
   const seenIds = new Set();
   const links = Array.from(document.querySelectorAll('a[href*="/portal/product/"]'));
+
   for (const a of links) {
     const m = (a.getAttribute('href') || '').match(/\/portal\/product\/(\d{6,15})/);
     if (!m) continue;
     const itemId = m[1];
     if (seenIds.has(itemId)) continue;
     seenIds.add(itemId);
-    const row = findFullProductRow(a, itemId);
-    const txt = (row?.innerText || a.innerText || '').trim();
-    const lines = txt.split('\n').map(x => x.trim()).filter(Boolean);
+
+    const card = findFullProductCard(a);
+    const cardTxt = (card?.innerText || a.innerText || '').trim();
+    const lines = cardTxt.split('\n').map(x => x.trim()).filter(Boolean);
     const title = (a.innerText || lines[0] || `สินค้า Shopee #${itemId}`).trim();
-    const allSkus = Array.from(new Set(
-      (txt.match(/(?<![A-Za-z0-9])(?:KT-)?[A-Z]{1,3}\d{2,4}-[A-Za-z0-9\+\-_]+(?![A-Za-z0-9\+])/g) || []).map(s => s.trim())
-    ));
-    const fallbackSkuMatch = txt.match(/(?:SKU|รหัสสินค้า)\s*[:：]?\s*([A-Za-z0-9\-\_\+]+)/i);
-    const skuList = allSkus.length > 0 ? allSkus : [fallbackSkuMatch ? fallbackSkuMatch[1].trim() : `SHOPEE-${itemId}`];
-    // Extract all ฿ prices cleanly (from both visible text AND editable <input> price fields)
-    const rawPriceTokens = txt.match(/฿\s*[\d,]+(?:\.\d+)?/g) || [];
-    let priceList = rawPriceTokens.map(x => parseFloat(x.replace(/[฿,\s]/g, ''))).filter(n => Number.isFinite(n) && n > 0);
-    if (priceList.length < skuList.length && row) {
-      const inpPrices = Array.from(row.querySelectorAll('input'))
-        .map(el => parseFloat(String(el.value || '').replace(/[฿,\s]/g, '')))
-        .filter(n => Number.isFinite(n) && n >= 10 && n < 500000);
-      if (inpPrices.length > priceList.length) priceList = inpPrices;
-    }
-    // If multiple SKUs exist, skip a leading range min/max pair if Shopee shows "฿min - ฿max" before per-variation prices
-    let effectivePrices = priceList;
-    if (skuList.length > 1 && /฿\s*[\d,]+\s*[-–~]\s*฿\s*[\d,]+/.test(txt) && priceList.length >= skuList.length + 2) {
-      effectivePrices = priceList.slice(2);
-    }
-    const imgEl = row?.querySelector('img');
-    const cleanDomImg = (imgEl?.src && imgEl.src.startsWith('http')) ? imgEl.src : '';
     const url = shopIdFallback
       ? `https://shopee.co.th/product/${shopIdFallback}/${itemId}/`
       : `https://seller.shopee.co.th/portal/product/${itemId}`;
-    skuList.forEach((skuVal, idx) => {
-      items.push({
-        sku: skuVal,
-        parent_sku: skuList[0],
-        item_id: itemId,
-        shop_id: shopIdFallback || '',
-        shopee_url: url,
-        name: title,
-        variation_name: '',
-        price: effectivePrices[idx] || effectivePrices[0] || 0,
-        image_url: cleanDomImg
-      });
+    const imgEl = card?.querySelector('img');
+    const cleanDomImg = (imgEl?.src && imgEl.src.startsWith('http')) ? imgEl.src : '';
+
+    // 1. Check if this product card has child variation sub-rows ("เลข SKU: ...")
+    const subSkuEls = Array.from(card?.querySelectorAll('*') || []).filter(el => {
+      if (el.children.length > 0) return false;
+      return /เลข\s*SKU\s*[:：]\s*\S+/i.test((el.textContent || '').trim());
+    });
+
+    if (subSkuEls.length > 0) {
+      const seenSubSkus = new Set();
+      for (const skuEl of subSkuEls) {
+        const skuMatch = (skuEl.textContent || '').match(/เลข\s*SKU\s*[:：]\s*([A-Za-z0-9\-\_\+\.\/]+)/i);
+        if (!skuMatch) continue;
+        const subSku = skuMatch[1].trim();
+        if (!subSku || seenSubSkus.has(subSku)) continue;
+        seenSubSkus.add(subSku);
+
+        const subRow = findVariationSubRow(skuEl.parentElement || skuEl, card);
+        const subTxt = (subRow?.innerText || '').trim();
+        const subLines = subTxt.split('\n').map(x => x.trim()).filter(Boolean);
+        // Variation name is typically the line right before "เลข SKU:"
+        let varName = '';
+        const skuLineIdx = subLines.findIndex(l => /เลข\s*SKU\s*[:：]/i.test(l));
+        if (skuLineIdx > 0) {
+          const cand = subLines[skuLineIdx - 1];
+          if (cand && !/Standard|เชื่อม|Model ID|฿/i.test(cand)) varName = cand;
+        }
+        // Exact variation price inside this sub-row
+        let subPrice = 0;
+        const pMatch = subTxt.match(/฿\s*([\d,]+(?:\.\d+)?)/);
+        if (pMatch) {
+          subPrice = parseFloat(pMatch[1].replace(/,/g, '')) || 0;
+        } else if (subRow) {
+          const inp = Array.from(subRow.querySelectorAll('input'))
+            .map(el => parseFloat(String(el.value || '').replace(/[฿,\s]/g, '')))
+            .find(n => Number.isFinite(n) && n >= 10 && n < 500000);
+          if (inp) subPrice = inp;
+        }
+
+        items.push({
+          sku: subSku,
+          parent_sku: subSku,
+          item_id: itemId,
+          shop_id: shopIdFallback || '',
+          shopee_url: url,
+          name: title,
+          variation_name: varName,
+          price: subPrice,
+          image_url: cleanDomImg
+        });
+      }
+      continue;
+    }
+
+    // 2. Single-SKU product (no child variations): extract Parent SKU (strip PARENT_ prefix) + single price
+    const parentSkuMatch = cardTxt.match(/Parent\s*SKU\s*[:：]\s*([A-Za-z0-9\-\_\+\.\/]+)/i);
+    let singleSku = '';
+    if (parentSkuMatch) {
+      singleSku = parentSkuMatch[1].trim().replace(/^PARENT_/i, '');
+    } else {
+      const ktwMatch = cardTxt.match(/(?<![A-Za-z0-9])(?:KT-)?[A-Z]{1,3}\d{2,4}-[A-Za-z0-9\+\-_]+(?![A-Za-z0-9\+])/);
+      singleSku = ktwMatch ? ktwMatch[0].trim() : `SHOPEE-${itemId}`;
+    }
+
+    let singlePrice = 0;
+    const pMatch = cardTxt.match(/฿\s*([\d,]+(?:\.\d+)?)/);
+    if (pMatch) {
+      singlePrice = parseFloat(pMatch[1].replace(/,/g, '')) || 0;
+    } else if (card) {
+      const inp = Array.from(card.querySelectorAll('input'))
+        .map(el => parseFloat(String(el.value || '').replace(/[฿,\s]/g, '')))
+        .find(n => Number.isFinite(n) && n >= 10 && n < 500000);
+      if (inp) singlePrice = inp;
+    }
+
+    items.push({
+      sku: singleSku,
+      parent_sku: singleSku,
+      item_id: itemId,
+      shop_id: shopIdFallback || '',
+      shopee_url: url,
+      name: title,
+      variation_name: '',
+      price: singlePrice,
+      image_url: cleanDomImg
     });
   }
   return { shopId: shopIdFallback || '', productCount: seenIds.size, items, source: 'dom' };
@@ -374,7 +458,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         let res = await fetchViaShopeeApi();
         if (!res.items || res.items.length === 0) {
-          res = scrapeVisibleDom(res.shopId);
+          res = await scrapeVisibleDom(res.shopId);
         }
         // Deduplicate by sku + item_id
         const dedupMap = new Map();
