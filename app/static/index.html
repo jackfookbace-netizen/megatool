@@ -2336,8 +2336,15 @@
                             </p>
 
                             <div class="flex items-center space-x-2.5 overflow-x-auto max-w-full p-1 pb-2">
-                                <template x-for="(img, idx) in activePreviewItem?.all_images || []" :key="idx">
-                                    <div class="relative shrink-0 pt-1 pr-1 flex flex-col items-center">
+                                <template x-for="(img, idx) in activePreviewItem?.all_images || []" :key="img + '_' + idx">
+                                    <div class="relative shrink-0 pt-1 pr-1 flex flex-col items-center transition-all"
+                                         draggable="true"
+                                         @dragstart="draggedImageIdx = idx"
+                                         @dragover.prevent="dragOverImageIdx = idx"
+                                         @dragleave="if (dragOverImageIdx === idx) dragOverImageIdx = null"
+                                         @drop.prevent="if (draggedImageIdx !== null && draggedImageIdx !== idx) { moveImageOrder(draggedImageIdx, idx); } draggedImageIdx = null; dragOverImageIdx = null;"
+                                         @dragend="draggedImageIdx = null; dragOverImageIdx = null;"
+                                         :class="dragOverImageIdx === idx && draggedImageIdx !== idx ? 'ring-2 ring-orange-400 rounded-xl bg-orange-50/70 scale-105' : ''">
                                         <button type="button"
                                                 @click="selectImageAngle(idx)"
                                                 :class="[
@@ -2412,21 +2419,28 @@
                                             <span x-text="isImageUnframed(img) ? 'ไม่กรอบ' : '🖼️ กรอบ'"></span>
                                         </button>
 
-                                        <!-- Reorder Arrows Row -->
-                                        <div class="flex items-center justify-between w-full mt-0.5 px-0.5">
+                                        <!-- Reorder Row: ◀ + Direct Position Jump Dropdown (#1..#N) + ▶ -->
+                                        <div class="flex items-center justify-between w-full mt-0.5 gap-0.5">
                                             <button type="button" 
                                                     @click.stop="moveImageOrder(idx, idx - 1)" 
                                                     :disabled="idx === 0"
-                                                    title="ย้ายไปทางซ้าย (เป็นรูปลำดับก่อนหน้า)"
-                                                    class="w-5 h-4 rounded bg-slate-100 hover:bg-orange-100 text-slate-600 hover:text-orange-600 disabled:opacity-20 disabled:pointer-events-none flex items-center justify-center text-[9px] font-bold transition-all cursor-pointer">
+                                                    title="ย้ายไปทางซ้าย 1 ตำแหน่ง"
+                                                    class="w-4 h-4 rounded bg-slate-100 hover:bg-orange-100 text-slate-600 hover:text-orange-600 disabled:opacity-20 disabled:pointer-events-none flex items-center justify-center text-[8px] font-bold transition-all cursor-pointer shrink-0">
                                                 ◀
                                             </button>
-                                            <span class="text-[8px] font-mono font-bold text-slate-400" x-text="'#' + (idx + 1)"></span>
+                                            <select @click.stop
+                                                    @change.stop="moveImageOrder(idx, parseInt($event.target.value, 10))"
+                                                    title="เลือกตำแหน่งที่จะย้ายรูปนี้ไปทันที (ไม่ต้องกดเลื่อนทีละช่อง)"
+                                                    class="h-4 px-0.5 rounded bg-slate-100 hover:bg-orange-50 border border-slate-200 hover:border-orange-300 text-[9px] font-mono font-extrabold text-slate-700 outline-none cursor-pointer text-center">
+                                                <template x-for="(_, pIdx) in (activePreviewItem?.all_images || [])" :key="'pos_' + idx + '_' + pIdx">
+                                                    <option :value="pIdx" :selected="pIdx === idx" x-text="'#' + (pIdx + 1)"></option>
+                                                </template>
+                                            </select>
                                             <button type="button" 
                                                     @click.stop="moveImageOrder(idx, idx + 1)" 
                                                     :disabled="idx === (activePreviewItem?.all_images?.length - 1)"
-                                                    title="ย้ายไปทางขวา (เป็นรูปลำดับถัดไป)"
-                                                    class="w-5 h-4 rounded bg-slate-100 hover:bg-orange-100 text-slate-600 hover:text-orange-600 disabled:opacity-20 disabled:pointer-events-none flex items-center justify-center text-[9px] font-bold transition-all cursor-pointer">
+                                                    title="ย้ายไปทางขวา 1 ตำแหน่ง"
+                                                    class="w-4 h-4 rounded bg-slate-100 hover:bg-orange-100 text-slate-600 hover:text-orange-600 disabled:opacity-20 disabled:pointer-events-none flex items-center justify-center text-[8px] font-bold transition-all cursor-pointer shrink-0">
                                                 ▶
                                             </button>
                                         </div>
@@ -2439,6 +2453,16 @@
                                 <div class="flex items-center space-x-1.5 flex-wrap">
                                     <span class="text-slate-500 text-[11px] font-medium">มุมที่เลือกดูอยู่:</span>
                                     <span class="font-extrabold text-blue-600 font-mono text-[11px] bg-blue-50 px-2 py-0.5 rounded border border-blue-200" x-text="'รูปที่ #' + (selectedImageIndex + 1)"></span>
+                                    <div x-show="(activePreviewItem?.all_images?.length || 0) > 1" class="inline-flex items-center space-x-1 bg-white border border-slate-300 rounded-lg px-1.5 py-0.5 shadow-2xs">
+                                        <span class="text-[10px] text-slate-500 font-semibold">ย้ายไป:</span>
+                                        <select @change="moveImageOrder(selectedImageIndex, parseInt($event.target.value, 10))"
+                                                title="ย้ายรูปที่เลือกดูอยู่ไปยังตำแหน่งที่ต้องการทันที"
+                                                class="text-[11px] font-mono font-extrabold text-orange-600 bg-transparent outline-none cursor-pointer">
+                                            <template x-for="(_, pIdx) in (activePreviewItem?.all_images || [])" :key="'barpos_' + selectedImageIndex + '_' + pIdx">
+                                                <option :value="pIdx" :selected="pIdx === selectedImageIndex" x-text="'ตำแหน่ง #' + (pIdx + 1) + (pIdx === 0 ? ' (รูปแรก)' : '')"></option>
+                                            </template>
+                                        </select>
+                                    </div>
                                     <span x-show="coverMode === 'original'" class="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded border border-emerald-200 flex items-center space-x-1">
                                         <span>👑 เป็นรูปปก Shopee ปัจจุบัน (Original)</span>
                                     </span>
@@ -3722,6 +3746,8 @@
                 coverTemplateType: 'auto_spec',
                 coverMode: 'custom',
                 viewingSavedCover: false,
+                draggedImageIdx: null,
+                dragOverImageIdx: null,
                 userManuallyTurnedOffTemplate: false,
                 unframedUrls: [],
                 openedFromCart: false,
@@ -6906,19 +6932,33 @@ toggleListedSort(field) {
                 moveImageOrder(fromIdx, toIdx) {
                     if (!this.activePreviewItem?.all_images) return;
                     const imgs = [...this.activePreviewItem.all_images];
-                    if (toIdx < 0 || toIdx >= imgs.length) return;
-                    
+                    if (isNaN(fromIdx) || isNaN(toIdx) || fromIdx === toIdx || fromIdx < 0 || fromIdx >= imgs.length || toIdx < 0 || toIdx >= imgs.length) return;
+
+                    // Preserve which specific image URLs are excluded across reorder jumps
+                    const excludedUrlSet = new Set(
+                        (this.excludedImageIndices || [])
+                            .map(i => imgs[i])
+                            .filter(Boolean)
+                    );
+
                     const [moved] = imgs.splice(fromIdx, 1);
                     imgs.splice(toIdx, 0, moved);
                     this.activePreviewItem.all_images = imgs;
-                    
+
+                    // Recompute excludedImageIndices so "ตัดออก" stays attached to the exact same photos
+                    this.excludedImageIndices = imgs
+                        .map((u, i) => excludedUrlSet.has(u) ? i : -1)
+                        .filter(i => i >= 0);
+
                     const sku = this.activePreviewItem.sku || this.activePreviewItem.code;
                     this.saveCustomImageOrder(sku, imgs);
-                    
-                    // Track preview to the moved image
+
+                    // Track preview to the moved image cleanly
+                    this.viewingSavedCover = false;
                     this.selectedImageIndex = toIdx;
                     const curImg = imgs[toIdx];
-                    
+                    this.customUseTemplate = !this.isImageUnframed(curImg);
+
                     if (this.coverMode === 'original') {
                         this.renderedCoverUrl = null;
                         this.activeCustomCoverUrl = null;
