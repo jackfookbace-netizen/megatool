@@ -3832,16 +3832,49 @@
                     this.$nextTick(() => lucide.createIcons());
                 },
 
-                async saveCartToStorage() {
+                _cartSaveTimer: null,
+                _cartSaveInFlight: false,
+                _cartSavePending: false,
+
+                async _flushCartToServer() {
+                    if (this._cartSaveInFlight) {
+                        this._cartSavePending = true;
+                        return;
+                    }
+                    this._cartSaveInFlight = true;
+                    try {
+                        do {
+                            this._cartSavePending = false;
+                            const shopId = this.activeShopId || 'shop_1';
+                            const snapshot = JSON.parse(JSON.stringify(this.selectedItems || []));
+                            await fetch('/api/cart', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ shop_id: shopId, items: snapshot })
+                            }).catch(() => {});
+                        } while (this._cartSavePending);
+                    } finally {
+                        this._cartSaveInFlight = false;
+                    }
+                },
+
+                async saveCartToStorage(immediate = false) {
                     try {
                         const shopId = this.activeShopId || 'shop_1';
                         localStorage.setItem('megatool_selected_items', JSON.stringify(this.selectedItems || []));
                         localStorage.setItem(`cart_${shopId}`, JSON.stringify(this.selectedItems || []));
-                        await fetch('/api/cart', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ shop_id: shopId, items: this.selectedItems || [] })
-                        }).catch(() => {});
+                        if (this._cartSaveTimer) {
+                            clearTimeout(this._cartSaveTimer);
+                            this._cartSaveTimer = null;
+                        }
+                        if (immediate) {
+                            await this._flushCartToServer();
+                        } else {
+                            this._cartSaveTimer = setTimeout(() => {
+                                this._cartSaveTimer = null;
+                                this._flushCartToServer();
+                            }, 250);
+                        }
                     } catch (e) {}
                 },
 
@@ -6119,11 +6152,11 @@ toggleListedSort(field) {
                     this.$nextTick(() => lucide.createIcons());
                 },
 
-                removeItemFromQueue(sku) {
+                async removeItemFromQueue(sku) {
                     this.selectedItems = this.selectedItems.filter(i => i.sku !== sku);
-                    this.saveCartToStorage();
                     this.syncParentTitleIfNeeded();
                     this.$nextTick(() => lucide.createIcons());
+                    await this.saveCartToStorage(true);
                 },
 
                 async clearQueue() {
@@ -6131,7 +6164,7 @@ toggleListedSort(field) {
                         this.selectedItems = [];
                         this.groupParentTitle = '';
                         this.comparisonCardUrl = null;
-                        await this.saveCartToStorage();
+                        await this.saveCartToStorage(true);
                         this.$nextTick(() => lucide.createIcons());
                     }
                 },
