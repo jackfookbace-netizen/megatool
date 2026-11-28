@@ -3781,12 +3781,12 @@
                     this.$nextTick(() => lucide.createIcons());
                 },
 
-                saveCartToStorage() {
+                async saveCartToStorage() {
                     try {
                         const shopId = this.activeShopId || 'shop_1';
                         localStorage.setItem('megatool_selected_items', JSON.stringify(this.selectedItems || []));
                         localStorage.setItem(`cart_${shopId}`, JSON.stringify(this.selectedItems || []));
-                        fetch('/api/cart', {
+                        await fetch('/api/cart', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ shop_id: shopId, items: this.selectedItems || [] })
@@ -6091,12 +6091,12 @@ toggleListedSort(field) {
                     this.$nextTick(() => lucide.createIcons());
                 },
 
-                clearQueue() {
+                async clearQueue() {
                     if (confirm('คุณต้องการล้างสินค้าทั้งหมดในตะกร้าใช่หรือไม่?')) {
                         this.selectedItems = [];
                         this.groupParentTitle = '';
                         this.comparisonCardUrl = null;
-                        this.saveCartToStorage();
+                        await this.saveCartToStorage();
                         this.$nextTick(() => lucide.createIcons());
                     }
                 },
