@@ -2947,10 +2947,20 @@
                                         <span class="text-sm">📊</span>
                                         <span class="font-bold text-xs tracking-wide text-white">ภาพรวม & สรุปกำไรตะกร้า</span>
                                     </div>
-                                    <span class="text-[9px] bg-slate-700/70 text-slate-300 font-mono px-2 py-0.5 rounded-full border border-slate-600/50"
-                                          :title="'ค่าธรรมเนียม Shopee ' + shopeeFeePercent + '%'">
-                                        Shopee Fee <span x-text="shopeeFeePercent + '%'"></span>
-                                    </span>
+                                    <div class="flex items-center space-x-1.5">
+                                        <button type="button" @click="syncCartKtwCosts(true)" :disabled="syncingCartCosts || selectedItems.length === 0"
+                                                title="ดึงราคาทุน KTW ล่าสุดให้สินค้าทุกตัวในตะกร้า"
+                                                class="text-[9px] bg-indigo-600/80 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold px-2 py-0.5 rounded-full border border-indigo-400/50 transition-all cursor-pointer">
+                                            <span x-text="syncingCartCosts ? '⏳ กำลังดึงทุน...' : '🔄 ดึงทุน KTW'"></span>
+                                        </button>
+                                        <label class="text-[9px] bg-slate-700/70 text-slate-200 font-mono px-1.5 py-0.5 rounded-full border border-slate-600/50 inline-flex items-center space-x-1"
+                                               title="ปรับ % ค่าธรรมเนียม Shopee เพื่อคำนวณกำไร">
+                                            <span>หัก</span>
+                                            <input type="number" x-model.number="shopeeFeePercent" min="0" max="60" step="0.5"
+                                                   class="w-7 bg-transparent text-amber-300 font-extrabold text-center outline-none">
+                                            <span>%</span>
+                                        </label>
+                                    </div>
                                 </div>
 
                                 <!-- 2x2 Financial Stats Grid -->
@@ -2958,21 +2968,30 @@
                                     <div class="bg-slate-800/80 rounded-xl p-2 border border-slate-700/50 flex flex-col">
                                         <span class="text-[10px] text-slate-400 font-medium">🛒 สินค้าในตะกร้า</span>
                                         <span class="text-xs sm:text-sm font-extrabold text-white mt-0.5 font-mono" x-text="selectedItems.length + ' SKU'"></span>
+                                        <span class="text-[9px] text-slate-400 mt-0.5" x-text="'มีราคาทุน ' + getCartCostedCount() + '/' + selectedItems.length + ' ตัว'"></span>
                                     </div>
                                     <div class="bg-slate-800/80 rounded-xl p-2 border border-slate-700/50 flex flex-col">
-                                        <span class="text-[10px] text-slate-400 font-medium">📦 สต็อกรวม</span>
-                                        <span class="text-xs sm:text-sm font-extrabold text-amber-300 mt-0.5 font-mono" x-text="getCartTotalStock().toLocaleString() + ' ชิ้น'"></span>
+                                        <span class="text-[10px] text-slate-400 font-medium">🏷️ ต้นทุน KTW รวม</span>
+                                        <span class="text-xs sm:text-sm font-extrabold text-sky-300 mt-0.5 font-mono" x-text="'฿' + Math.round(getCartTotalCost()).toLocaleString()"></span>
+                                        <span class="text-[9px] text-amber-300/90 mt-0.5 font-mono" x-text="'สต็อก ' + getCartTotalStock().toLocaleString() + ' ชิ้น'"></span>
                                     </div>
                                     <div class="bg-slate-800/80 rounded-xl p-2 border border-slate-700/50 flex flex-col">
                                         <span class="text-[10px] text-slate-400 font-medium">💰 ยอดขายรวม</span>
-                                        <span class="text-xs sm:text-sm font-extrabold text-orange-400 mt-0.5 font-mono" x-text="'฿' + getCartTotalPrice().toLocaleString()"></span>
+                                        <span class="text-xs sm:text-sm font-extrabold text-orange-400 mt-0.5 font-mono" x-text="'฿' + Math.round(getCartTotalPrice()).toLocaleString()"></span>
+                                        <span class="text-[9px] text-slate-400 mt-0.5 font-mono" x-text="'รับสุทธิ ฿' + Math.round(getCartTotalNetAfterFee()).toLocaleString()"></span>
                                     </div>
-                                    <div class="bg-emerald-950/60 rounded-xl p-2 border border-emerald-600/40 flex flex-col">
-                                        <span class="text-[10px] text-emerald-300 font-medium">📈 กำไรสุทธิรวม</span>
-                                        <div class="flex items-baseline space-x-1 mt-0.5">
-                                            <span class="text-xs sm:text-sm font-extrabold text-emerald-400 font-mono" x-text="'+฿' + getCartTotalNetProfit().toLocaleString()"></span>
-                                            <span class="text-[9px] text-emerald-300 font-mono" x-text="'(' + getCartTotalMarginPct() + '%)'"></span>
+                                    <div class="rounded-xl p-2 border flex flex-col"
+                                         :class="getCartTotalNetProfit() < 0 ? 'bg-rose-950/60 border-rose-500/50' : 'bg-emerald-950/60 border-emerald-600/40'">
+                                        <span class="text-[10px] font-medium" :class="getCartTotalNetProfit() < 0 ? 'text-rose-300' : 'text-emerald-300'">📈 กำไรสุทธิรวม</span>
+                                        <div class="flex items-baseline space-x-1 mt-0.5 flex-wrap">
+                                            <span class="text-xs sm:text-sm font-extrabold font-mono"
+                                                  :class="getCartTotalNetProfit() < 0 ? 'text-rose-400' : 'text-emerald-400'"
+                                                  x-text="(getCartTotalNetProfit() >= 0 ? '+฿' : '-฿') + Math.abs(getCartTotalNetProfit()).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})"></span>
+                                            <span class="text-[9px] font-mono"
+                                                  :class="getCartTotalNetProfit() < 0 ? 'text-rose-300' : 'text-emerald-300'"
+                                                  x-text="'(' + getCartTotalMarginPct() + '%)'"></span>
                                         </div>
+                                        <span class="text-[9px] text-slate-300/80 mt-0.5" x-text="'หัก Shopee ' + (parseFloat(shopeeFeePercent) || 28) + '% + ทุนแล้ว'"></span>
                                     </div>
                                 </div>
                             </div>
@@ -3227,10 +3246,10 @@
                                                     </div>
                                                 </div>
 
-                                                <!-- Price & Profit -->
+                                                <!-- Price & Live Net Profit Calculator -->
                                                 <div class="flex items-center space-x-2.5 shrink-0 self-end sm:self-center pl-2">
                                                     <div class="flex flex-col items-end space-y-1">
-                                                        <div class="flex items-center space-x-1.5 bg-orange-50 border border-orange-200 hover:border-orange-400 focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 rounded-xl px-3 py-1.5 transition-all shadow-2xs" title="คลิกเพื่อแก้ไขราคาขาย">
+                                                        <div class="flex items-center space-x-1.5 bg-orange-50 border border-orange-200 hover:border-orange-400 focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-100 rounded-xl px-3 py-1.5 transition-all shadow-2xs" title="คลิกเพื่อแก้ไขราคาขาย — กำไรจะคำนวณให้ทันที">
                                                             <span class="text-xs font-bold text-orange-600 font-mono select-none">฿</span>
                                                             <input type="number" 
                                                                    x-model.number="batch.item.price" 
@@ -3240,12 +3259,31 @@
                                                                    class="w-22 sm:w-24 text-xs sm:text-sm font-bold text-orange-600 font-mono bg-transparent outline-none text-right"
                                                                    placeholder="ราคาขาย">
                                                         </div>
-                                                        <template x-if="(batch.item.cost_price || 0) > 0">
-                                                            <div class="text-[10px] font-bold px-2 py-0.5 rounded-md border tabular-nums"
-                                                                 :class="getCartItemNetProfit(batch.item) <= 0 ? 'bg-rose-50 text-rose-700 border-rose-200' : (getCartItemNetProfit(batch.item) < 30 && getCartItemMarginPct(batch.item) < 7 ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200')"
-                                                                 :title="'ราคาทุน KTW: ฿' + Number(batch.item.cost_price || 0).toLocaleString() + ' | หักค่าธรรมเนียม Shopee ' + shopeeFeePercent + '% แล้ว'">
-                                                                <span x-text="getCartItemNetProfit(batch.item) <= 0 ? '⚠️ ขาดทุน ' : 'กำไรสุทธิ: +'"></span><span x-text="'฿' + getCartItemNetProfit(batch.item).toLocaleString() + ' (' + getCartItemMarginPct(batch.item) + '%)'"></span>
+                                                        <!-- Live Fee & Cost Breakdown Line -->
+                                                        <div class="text-[10px] text-slate-500 font-mono tabular-nums text-right leading-tight">
+                                                            <span>หัก <span x-text="(parseFloat(shopeeFeePercent) || 28) + '%'"></span> รับ </span>
+                                                            <span class="font-bold text-slate-700" x-text="'฿' + getCartItemNetAfterFee(batch.item).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})"></span>
+                                                            <template x-if="(parseFloat(batch.item.cost_price) || 0) > 0">
+                                                                <span>
+                                                                    <span class="mx-1 text-slate-300">|</span>
+                                                                    <span>ทุน </span>
+                                                                    <span class="font-bold text-slate-700" x-text="'฿' + Number(batch.item.cost_price).toLocaleString(undefined, {minimumFractionDigits: (Number(batch.item.cost_price) % 1 !== 0 ? 2 : 0), maximumFractionDigits: 2})"></span>
+                                                                </span>
+                                                            </template>
+                                                        </div>
+                                                        <!-- Net Profit Result Pill -->
+                                                        <template x-if="(parseFloat(batch.item.cost_price) || 0) > 0">
+                                                            <div class="text-[10.5px] font-extrabold px-2.5 py-0.5 rounded-lg border tabular-nums shadow-2xs"
+                                                                 :class="getCartItemNetProfit(batch.item) <= 0 ? 'bg-rose-50 text-rose-700 border-rose-300' : (getCartItemNetProfit(batch.item) < 30 && parseFloat(getCartItemMarginPct(batch.item)) < 7 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-emerald-50 text-emerald-700 border-emerald-300')"
+                                                                 :title="'ราคาขาย ฿' + Number(batch.item.price || 0).toLocaleString() + ' - ค่าธรรมเนียม ' + (parseFloat(shopeeFeePercent) || 28) + '% (฿' + getCartItemFeeAmount(batch.item).toLocaleString() + ') - ทุน KTW ฿' + Number(batch.item.cost_price).toLocaleString()">
+                                                                <span x-text="getCartItemNetProfit(batch.item) < 0 ? '⚠️ ขาดทุน -฿' : (getCartItemNetProfit(batch.item) === 0 ? '⚖️ เท่าทุน ฿' : '✅ เหลือกำไร +฿')"></span><span x-text="Math.abs(getCartItemNetProfit(batch.item)).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' (' + (getCartItemNetProfit(batch.item) >= 0 ? '+' : '') + getCartItemMarginPct(batch.item) + '%)'"></span>
                                                             </div>
+                                                        </template>
+                                                        <template x-if="(parseFloat(batch.item.cost_price) || 0) <= 0">
+                                                            <button type="button" @click="syncCartKtwCosts(false)"
+                                                                    class="text-[10px] font-bold px-2 py-0.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 cursor-pointer transition-all">
+                                                                <span x-text="syncingCartCosts ? '⏳ กำลังดึงราคาทุน KTW...' : '🔄 กดดึงทุน KTW เพื่อดูกำไร'"></span>
+                                                            </button>
                                                         </template>
                                                     </div>
                                                 </div>
@@ -3439,11 +3477,23 @@
                                                                                    class="w-20 text-xs font-bold text-orange-600 font-mono bg-transparent outline-none text-right"
                                                                                    placeholder="ราคา">
                                                                         </div>
-                                                                        <template x-if="(sub.item.cost_price || 0) > 0">
-                                                                            <div class="text-[9px] font-bold px-1.5 py-0.2 rounded border tabular-nums"
-                                                                                 :class="getCartItemNetProfit(sub.item) <= 0 ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'">
-                                                                                <span x-text="getCartItemNetProfit(sub.item) <= 0 ? '⚠️ ขาดทุน' : ('กำไร +฿' + getCartItemNetProfit(sub.item).toLocaleString())"></span>
+                                                                        <div class="text-[9.5px] text-slate-500 font-mono tabular-nums text-right">
+                                                                            <span>รับ </span><span class="font-bold text-slate-700" x-text="'฿' + getCartItemNetAfterFee(sub.item).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})"></span>
+                                                                            <template x-if="(parseFloat(sub.item.cost_price) || 0) > 0">
+                                                                                <span> • ทุน <span class="font-bold text-slate-700" x-text="'฿' + Number(sub.item.cost_price).toLocaleString()"></span></span>
+                                                                            </template>
+                                                                        </div>
+                                                                        <template x-if="(parseFloat(sub.item.cost_price) || 0) > 0">
+                                                                            <div class="text-[9.5px] font-extrabold px-2 py-0.5 rounded-md border tabular-nums"
+                                                                                 :class="getCartItemNetProfit(sub.item) <= 0 ? 'bg-rose-50 text-rose-700 border-rose-300' : (getCartItemNetProfit(sub.item) < 30 && parseFloat(getCartItemMarginPct(sub.item)) < 7 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-emerald-50 text-emerald-700 border-emerald-300')">
+                                                                                <span x-text="getCartItemNetProfit(sub.item) < 0 ? ('⚠️ ขาดทุน -฿' + Math.abs(getCartItemNetProfit(sub.item)).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})) : ('✅ กำไร +฿' + getCartItemNetProfit(sub.item).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' (' + getCartItemMarginPct(sub.item) + '%)')"></span>
                                                                             </div>
+                                                                        </template>
+                                                                        <template x-if="(parseFloat(sub.item.cost_price) || 0) <= 0">
+                                                                            <button type="button" @click="syncCartKtwCosts(false)"
+                                                                                    class="text-[9px] font-bold px-1.5 py-0.2 rounded border border-amber-200 bg-amber-50 text-amber-800 cursor-pointer">
+                                                                                <span x-text="syncingCartCosts ? '⏳ ดึงทุน...' : '🔄 ดึงทุน KTW'"></span>
+                                                                            </button>
                                                                         </template>
                                                                     </div>
                                                                     <button @click="removeItemFromQueue(sub.item.sku)" class="text-slate-300 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 cursor-pointer" title="ลบรุ่นนี้ออกจากกลุ่ม">
@@ -3606,6 +3656,7 @@
                 ],
                 selectedItems: [],
                 showQueueModal: false,
+                syncingCartCosts: false,
                 cartFullscreen: false,
                 cartCollapsedGroups: {},
                 cartSearchKeyword: '',
@@ -4832,11 +4883,22 @@ toggleListedSort(field) {
                     this.$nextTick(() => lucide.createIcons());
                 },
 
-                getCartItemNetProfit(item) {
+                getCartItemFeeAmount(item) {
                     const price = parseFloat(item?.price) || 0;
+                    const feePct = parseFloat(this.shopeeFeePercent);
+                    const pct = isNaN(feePct) ? 28 : feePct;
+                    return Math.round(price * (pct / 100) * 100) / 100;
+                },
+
+                getCartItemNetAfterFee(item) {
+                    const price = parseFloat(item?.price) || 0;
+                    return Math.round((price - this.getCartItemFeeAmount(item)) * 100) / 100;
+                },
+
+                getCartItemNetProfit(item) {
                     const cost = parseFloat(item?.cost_price) || 0;
-                    const fee = price * ((parseFloat(this.shopeeFeePercent) || 28) / 100);
-                    return Math.round((price - fee - cost) * 100) / 100;
+                    const netAfterFee = this.getCartItemNetAfterFee(item);
+                    return Math.round((netAfterFee - cost) * 100) / 100;
                 },
 
                 getCartItemMarginPct(item) {
@@ -4844,6 +4906,51 @@ toggleListedSort(field) {
                     if (cost <= 0) return '0.0';
                     const profit = this.getCartItemNetProfit(item);
                     return ((profit / cost) * 100).toFixed(1);
+                },
+
+                async syncCartKtwCosts(force = false) {
+                    if (this.syncingCartCosts || !this.selectedItems || this.selectedItems.length === 0) return;
+                    const needSkus = this.selectedItems
+                        .filter(it => it && it.sku && (force || !(parseFloat(it.cost_price) > 0)))
+                        .map(it => it.sku);
+                    if (needSkus.length === 0) return;
+                    this.syncingCartCosts = true;
+                    try {
+                        const res = await fetch('/api/cart/sync-ktw-costs', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                shop_id: this.activeShopId || 'shop_1',
+                                skus: needSkus,
+                                force: !!force
+                            })
+                        });
+                        if (res.ok) {
+                            const data = await res.json();
+                            const costs = data.costs || {};
+                            let changed = false;
+                            for (const it of this.selectedItems) {
+                                const info = costs[it.sku];
+                                if (info) {
+                                    if (info.cost_price > 0) {
+                                        it.cost_price = info.cost_price;
+                                        changed = true;
+                                    }
+                                    if (info.stock !== null && info.stock !== undefined) {
+                                        it.stock = info.stock;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if (changed) {
+                                this.saveCartToStorage();
+                            }
+                        }
+                    } catch (e) {
+                        console.error('syncCartKtwCosts error:', e);
+                    } finally {
+                        this.syncingCartCosts = false;
+                    }
                 },
 
                 async syncLiveKtwListedNow() {
@@ -5464,9 +5571,21 @@ toggleListedSort(field) {
                     return this.selectedItems.reduce((sum, item) => sum + (parseFloat(item.cost_price) || 0), 0);
                 },
 
+                getCartCostedCount() {
+                    if (!this.selectedItems) return 0;
+                    return this.selectedItems.filter(item => (parseFloat(item?.cost_price) || 0) > 0).length;
+                },
+
+                getCartTotalNetAfterFee() {
+                    if (!this.selectedItems) return 0;
+                    return Math.round(this.selectedItems.reduce((sum, item) => sum + this.getCartItemNetAfterFee(item), 0) * 100) / 100;
+                },
+
                 getCartTotalNetProfit() {
                     if (!this.selectedItems) return 0;
-                    return Math.round(this.selectedItems.reduce((sum, item) => sum + this.getCartItemNetProfit(item), 0) * 100) / 100;
+                    const costed = this.selectedItems.filter(item => (parseFloat(item?.cost_price) || 0) > 0);
+                    if (costed.length === 0) return 0;
+                    return Math.round(costed.reduce((sum, item) => sum + this.getCartItemNetProfit(item), 0) * 100) / 100;
                 },
 
                 getCartTotalMarginPct() {
@@ -5624,6 +5743,7 @@ toggleListedSort(field) {
                     this.backfillCartImages();
                     this.syncParentTitleIfNeeded();
                     this.showQueueModal = true;
+                    this.syncCartKtwCosts(false);
                     this.$nextTick(() => lucide.createIcons());
                 },
 

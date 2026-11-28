@@ -556,6 +556,82 @@ def api_save_cart(req: SaveCartRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+class SyncCartCostsRequest(BaseModel):
+    shop_id: Optional[str] = "shop_1"
+    skus: Optional[List[str]] = None
+    force: Optional[bool] = False
+
+@app.post("/api/cart/sync-ktw-costs")
+def api_sync_cart_ktw_costs(req: SyncCartCostsRequest):
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    cart_file = "app/data/cart.json"
+    sid = req.shop_id or "shop_1"
+    cdata = {}
+    if os.path.exists(cart_file):
+        try:
+            with open(cart_file, "r", encoding="utf-8") as f:
+                cdata = json.load(f)
+        except Exception:
+            cdata = {}
+    items = cdata.get(sid, []) if isinstance(cdata, dict) else []
+
+    target_skus = []
+    if req.skus:
+        target_skus = list({str(s).strip() for s in req.skus if str(s).strip()})
+    else:
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            sku = (it.get("sku") or "").strip()
+            if not sku:
+                continue
+            if req.force or float(it.get("cost_price") or 0) <= 0:
+                target_skus.append(sku)
+        target_skus = list(dict.fromkeys(target_skus))
+
+    results = {}
+
+    def _fetch_one(s: str):
+        try:
+            d = get_product_detail(s, force_refresh=bool(req.force))
+            if not d:
+                return s, None
+            pr = d.get("price")
+            cost_val = float(pr.get("value") or 0) if isinstance(pr, dict) else 0.0
+            st = d.get("stock")
+            stock_val = int(st.get("stockLevel")) if isinstance(st, dict) and st.get("stockLevel") is not None else None
+            return s, {"cost_price": round(cost_val, 2), "stock": stock_val}
+        except Exception as fe:
+            print(f"[cart-cost-sync] failed for {s}: {fe}")
+            return s, None
+
+    if target_skus:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = [ex.submit(_fetch_one, s) for s in target_skus]
+            for fut in as_completed(futs):
+                s, info = fut.result()
+                if info:
+                    results[s] = info
+
+    updated = 0
+    if results and items:
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            sku = (it.get("sku") or "").strip()
+            info = results.get(sku)
+            if not info:
+                continue
+            if info.get("cost_price", 0) > 0:
+                it["cost_price"] = info["cost_price"]
+                updated += 1
+            if info.get("stock") is not None:
+                it["stock"] = info["stock"]
+        cdata[sid] = items
+        save_json_store("cart.json", cdata)
+
+    return {"success": True, "updated": updated, "costs": results}
+
 @app.get("/api/dashboard/stats")
 def api_dashboard_stats(shop_id: Optional[str] = Query("shop_1")):
     return get_dashboard_summary(shop_id=shop_id or "shop_1")
