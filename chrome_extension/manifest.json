@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "MEGATOOL Shopee Sync",
+  "version": "1.0.0",
+  "description": "ดึงรายการสินค้าที่ขายอยู่บน Shopee Seller Centre พร้อมลิงก์สินค้า ส่งเข้าเว็บ MEGATOOL Hub อัตโนมัติในคลิกเดียว",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://seller.shopee.co.th/*",
+    "https://megatool-yrho.onrender.com/*",
+    "http://localhost:8000/*",
+    "http://127.0.0.1:8000/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "MEGATOOL Shopee Sync",
+    "default_icon": {
+      "128": "icon.png"
+    }
+  },
+  "icons": {
+    "128": "icon.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://seller.shopee.co.th/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

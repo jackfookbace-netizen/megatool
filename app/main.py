@@ -316,6 +316,46 @@ def api_save_listed(req: AttachShopeeRequest, request: Request, authorization: O
     )
     return {"success": True, "item": item}
 
+class BulkAttachShopeeRequest(BaseModel):
+    shop_id: Optional[str] = "shop_1"
+    items: List[AttachShopeeRequest] = []
+
+@app.post("/api/listed/bulk-attach")
+def api_bulk_save_listed(req: BulkAttachShopeeRequest, request: Request, authorization: Optional[str] = Header(None)):
+    user = require_auth(request, authorization)
+    target_shop = req.shop_id or "shop_1"
+    saved = []
+    skipped = []
+    for it in (req.items or []):
+        sku_clean = (it.sku or "").strip()
+        url_clean = (it.shopee_url or "").strip()
+        if not sku_clean or not url_clean:
+            skipped.append({"sku": sku_clean, "name": it.name, "reason": "missing_sku_or_url"})
+            continue
+        try:
+            res = save_listed_product(
+                sku=sku_clean,
+                shopee_url=url_clean,
+                name=it.name or sku_clean,
+                brand=it.brand or "",
+                price=it.price or 0.0,
+                image_url=it.image_url or "",
+                variation_name=it.variation_name or "",
+                cost_price=it.cost_price,
+                shop_id=target_shop
+            )
+            saved.append(res)
+        except Exception as e:
+            skipped.append({"sku": sku_clean, "name": it.name, "reason": str(e)})
+    return {
+        "success": True,
+        "shop_id": target_shop,
+        "total_received": len(req.items or []),
+        "saved_count": len(saved),
+        "skipped_count": len(skipped),
+        "skipped": skipped[:20]
+    }
+
 class UpdatePriceRequest(BaseModel):
     sku: str
     price: float
