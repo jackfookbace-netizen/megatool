@@ -49,30 +49,87 @@ function parsePrice(raw) {
 }
 
 function extractApiPrice(obj, fallbackObj = null) {
-  const candidates = [
-    obj?.price_info?.current_price,
-    obj?.price_info?.selling_price,
-    obj?.price_info?.original_price,
-    obj?.price_detail?.current_price,
-    obj?.price_detail?.selling_price,
-    obj?.price_detail?.original_price,
-    obj?.current_price,
-    obj?.selling_price,
-    obj?.min_price,
-    obj?.price,
-    fallbackObj?.price_info?.current_price,
-    fallbackObj?.price_info?.selling_price,
-    fallbackObj?.price_info?.original_price,
-    fallbackObj?.price_detail?.current_price,
-    fallbackObj?.price_detail?.selling_price,
-    fallbackObj?.min_price,
-    fallbackObj?.price
+  const priorityKeys = [
+    'selling_price', 'current_price', 'promo_price', 'discounted_price',
+    'normal_price', 'input_normal_price', 'original_price', 'min_price', 'price'
   ];
-  for (const c of candidates) {
-    const p = parsePrice(c);
-    if (p > 0) return p;
+  const containers = [
+    obj?.price_info,
+    obj?.price_detail,
+    obj,
+    fallbackObj?.price_info,
+    fallbackObj?.price_detail,
+    fallbackObj
+  ].filter(x => x && typeof x === 'object');
+
+  for (const box of containers) {
+    for (const k of priorityKeys) {
+      if (box[k] !== undefined && box[k] !== null && box[k] !== '') {
+        const p = parsePrice(box[k]);
+        if (p > 0) return p;
+      }
+    }
+    // Deep scan any key containing "price" in case Shopee renamed the field
+    for (const [k, v] of Object.entries(box)) {
+      if (k.toLowerCase().includes('price') && v !== undefined && v !== null && v !== '') {
+        if (typeof v === 'object') {
+          for (const pk of priorityKeys) {
+            const p2 = parsePrice(v[pk]);
+            if (p2 > 0) return p2;
+          }
+        } else {
+          const p = parsePrice(v);
+          if (p > 0) return p;
+        }
+      }
+    }
   }
   return 0;
+}
+
+async function fetchPricesFromDetailApi(items, cds) {
+  // For any item still missing a price (price <= 0), query Seller Centre's own product detail API for exact model prices
+  const missingItemIds = Array.from(new Set(
+    items.filter(it => !(Number(it.price) > 0) && it.item_id).map(it => it.item_id)
+  ));
+  if (missingItemIds.length === 0) return;
+
+  for (const itemId of missingItemIds) {
+    const endpoints = [
+      `/api/v3/product/get_product_info?SPC_CDS=${encodeURIComponent(cds)}&SPC_CDS_VER=2&product_id=${encodeURIComponent(itemId)}`,
+      `/api/v3/mpsku/get_mpsku_detail?SPC_CDS=${encodeURIComponent(cds)}&SPC_CDS_VER=2&product_id=${encodeURIComponent(itemId)}`
+    ];
+    let prodData = null;
+    for (const url of endpoints) {
+      try {
+        const r = await fetch(url, { credentials: 'include' });
+        if (!r.ok) continue;
+        const j = await r.json();
+        const d = j?.data?.product_info || j?.data;
+        if (d && (d.model_list || d.models || d.price || d.price_info || d.price_detail)) {
+          prodData = d;
+          break;
+        }
+      } catch (e) {}
+    }
+    if (!prodData) continue;
+
+    const models = Array.isArray(prodData.model_list || prodData.models) ? (prodData.model_list || prodData.models) : [];
+    const prodFallbackPrice = extractApiPrice(prodData);
+    for (const it of items) {
+      if (it.item_id !== itemId || Number(it.price) > 0) continue;
+      if (models.length > 0) {
+        const matched = models.find(m => String(m.sku || '').trim().toLowerCase() === String(it.sku || '').trim().toLowerCase());
+        const mPrice = matched ? extractApiPrice(matched, prodData) : extractApiPrice(models[0], prodData);
+        if (mPrice > 0) {
+          it.price = mPrice;
+          if (matched?.name && !it.variation_name) it.variation_name = String(matched.name).trim();
+          continue;
+        }
+      }
+      if (prodFallbackPrice > 0) it.price = prodFallbackPrice;
+    }
+  }
 }
 
 async function fetchViaShopeeApi() {
@@ -275,9 +332,15 @@ function scrapeVisibleDom(shopIdFallback) {
     ));
     const fallbackSkuMatch = txt.match(/(?:SKU|รหัสสินค้า)\s*[:：]?\s*([A-Za-z0-9\-\_\+]+)/i);
     const skuList = allSkus.length > 0 ? allSkus : [fallbackSkuMatch ? fallbackSkuMatch[1].trim() : `SHOPEE-${itemId}`];
-    // Extract all ฿ prices cleanly (handles both single "฿1,601" and variation rows "฿1,490" / "฿2,025")
+    // Extract all ฿ prices cleanly (from both visible text AND editable <input> price fields)
     const rawPriceTokens = txt.match(/฿\s*[\d,]+(?:\.\d+)?/g) || [];
-    const priceList = rawPriceTokens.map(x => parseFloat(x.replace(/[฿,\s]/g, ''))).filter(n => Number.isFinite(n) && n > 0);
+    let priceList = rawPriceTokens.map(x => parseFloat(x.replace(/[฿,\s]/g, ''))).filter(n => Number.isFinite(n) && n > 0);
+    if (priceList.length < skuList.length && row) {
+      const inpPrices = Array.from(row.querySelectorAll('input'))
+        .map(el => parseFloat(String(el.value || '').replace(/[฿,\s]/g, '')))
+        .filter(n => Number.isFinite(n) && n >= 10 && n < 500000);
+      if (inpPrices.length > priceList.length) priceList = inpPrices;
+    }
     // If multiple SKUs exist, skip a leading range min/max pair if Shopee shows "฿min - ฿max" before per-variation prices
     let effectivePrices = priceList;
     if (skuList.length > 1 && /฿\s*[\d,]+\s*[-–~]\s*฿\s*[\d,]+/.test(txt) && priceList.length >= skuList.length + 2) {
@@ -320,6 +383,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!dedupMap.has(key)) dedupMap.set(key, it);
         }
         const finalItems = Array.from(dedupMap.values());
+        // Backfill any missing prices directly from Seller Centre product detail API
+        const cds = getCookie('SPC_CDS') || '1';
+        await fetchPricesFromDetailApi(finalItems, cds);
         sendResponse({
           ok: true,
           shopId: res.shopId,
