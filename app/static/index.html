@@ -3939,11 +3939,19 @@
                 // Fetch the full image set (all angles) from KTW for cart items without overwriting custom covers
                 async backfillCartImages() {
                     let changed = false;
+                    const countUniqueFns = (arr) => {
+                        if (!Array.isArray(arr)) return 0;
+                        return new Set(arr.filter(Boolean).map(u => String(u).split('?')[0].split('/').pop().toLowerCase())).size;
+                    };
                     for (const item of (this.selectedItems || [])) {
                         if (item._imgs_filled) continue;
+                        const allFns = countUniqueFns(item.all_images);
+                        const selFns = countUniqueFns(item.selected_images);
+                        const hasDupes = (Array.isArray(item.all_images) && allFns < item.all_images.length)
+                            || (Array.isArray(item.selected_images) && selFns < item.selected_images.length);
                         const hasCustom = (item.excluded_indices && item.excluded_indices.length > 0)
                             || (item.unframed_images && item.unframed_images.length > 0);
-                        if (hasCustom || (item.selected_images && item.selected_images.length > 2 && item.all_images && item.all_images.length > 2)) {
+                        if (!hasDupes && (hasCustom || (selFns > 1 && allFns > 1))) {
                             item._imgs_filled = true;
                             continue;
                         }
@@ -3961,12 +3969,9 @@
                                     item.image = cover;
                                     item.selected_images = [cover, ...imgs.filter(u => u !== cover)];
                                 } else {
-                                    const ordered = cover && imgs.includes(cover)
-                                        ? [cover, ...imgs.filter(u => u !== cover)]
-                                        : imgs;
-                                    item.selected_images = [...ordered];
-                                    item.selected_image = ordered[0];
-                                    item.image = ordered[0];
+                                    item.selected_images = [...imgs];
+                                    item.selected_image = imgs[0];
+                                    item.image = imgs[0];
                                 }
                                 item._imgs_filled = true;
                                 changed = true;

@@ -197,14 +197,7 @@ def _get_bestsellers_all(final_query, exclude_spare_parts, in_stock_only):
             p_was_price = 100.0
         
         raw_img = ""
-        images = item.get('images', [])
-        all_imgs = []
-        for im in images:
-            u = im.get('url', '').replace('/ktwcommercewebservices/v2', '')
-            if u:
-                full_u = f"https://shop.ktw.co.th{u}"
-                if full_u not in all_imgs:
-                    all_imgs.append(full_u)
+        all_imgs = extract_product_images(item)
         if p_code == "Z053-0073":
             for extra_u in Z053_0075_EXTRA_IMAGES:
                 if extra_u not in all_imgs:
@@ -382,16 +375,9 @@ def search_products(query="*", brand=None, in_stock_only=False, exclude_spare_pa
                     p_price = 100.0
                     p_was_price = 100.0
                 
-                # Image
+                # Image (deduplicated by filename so 4 format sizes of the same angle never duplicate)
                 raw_img = ""
-                images = item.get('images', [])
-                all_imgs = []
-                for im in images:
-                    u = im.get('url', '').replace('/ktwcommercewebservices/v2', '')
-                    if u:
-                        full_u = f"https://shop.ktw.co.th{u}"
-                        if full_u not in all_imgs:
-                            all_imgs.append(full_u)
+                all_imgs = extract_product_images(item)
                 if p_code == "Z053-0073":
                     for extra_u in Z053_0075_EXTRA_IMAGES:
                         if extra_u not in all_imgs:

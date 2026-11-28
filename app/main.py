@@ -437,13 +437,32 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
             items = cdata.get(shop_id, [])
             listed_map = get_all_listed(shop_id=shop_id or "shop_1", refresh_stock=False)
             from app.ktw_service import get_product_detail, extract_product_images, prefetch_product_details
-            # Only fetch KTW product details for items actually missing cost_price or images (keeps GET /api/cart instant!)
+
+            def _img_basename(u: str) -> str:
+                return str(u or "").split("?")[0].rstrip("/").split("/")[-1].lower()
+
+            def _has_broken_or_dup_imgs(img_list) -> bool:
+                if not img_list or not isinstance(img_list, list):
+                    return True
+                fns = [_img_basename(u) for u in img_list if u]
+                if not fns:
+                    return True
+                # Detect KTW search's 4-resolution duplicate bug (e.g. 4x same "-1.jpg" filename)
+                if len(set(fns)) < len(fns):
+                    return True
+                # If only 1 distinct KTW angle was stored from search, upgrade to full multi-angle gallery
+                if len(set(fns)) <= 1 and all("shop.ktw.co.th" in str(u) for u in img_list if u):
+                    return True
+                return False
+
+            # Only fetch KTW product details for items missing cost_price or having missing/duplicate images
             need_detail_skus = [
                 (it.get("sku") or "").strip()
                 for it in items
                 if isinstance(it, dict) and (it.get("sku") or "").strip() and (
                     float(it.get("cost_price") or 0) <= 0
-                    or not (it.get("all_images") or [])
+                    or _has_broken_or_dup_imgs(it.get("all_images"))
+                    or _has_broken_or_dup_imgs(it.get("selected_images"))
                 )
             ]
             if need_detail_skus:
@@ -470,7 +489,7 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
                 if not it.get("template_type"):
                     it["template_type"] = "auto_spec"
 
-                # Ensure all_images and selected_images respect online custom image order
+                # Ensure all_images and selected_images respect online custom image order and never duplicate KTW resolution variants
                 detail = (get_product_detail(sku) or {}) if sku in need_detail_set else {}
                 raw_imgs = extract_product_images(detail) if detail else list(it.get("all_images") or [])
                 saved_order = it.get("custom_image_order") or image_orders_db.get(sku)
@@ -480,14 +499,23 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
                         raw_imgs.sort(key=lambda u: saved_order.index(u) if u in saved_order else 999)
 
                 if raw_imgs:
+                    had_dup_all = _has_broken_or_dup_imgs(it.get("all_images"))
+                    had_dup_sel = _has_broken_or_dup_imgs(it.get("selected_images"))
                     it["all_images"] = raw_imgs
                     it["images"] = raw_imgs
-                    top_img = it.get("selected_image") or it.get("cdn_url") or raw_imgs[0]
+                    cand_cover = it.get("cdn_url") or it.get("selected_image") or ""
+                    is_custom_cover = bool(cand_cover and ("iili.io" in cand_cover or "/static/covers/" in cand_cover or "_preview" in cand_cover))
                     curr_sel = it.get("selected_images") or []
-                    if len(curr_sel) <= 2 and len(raw_imgs) > 1:
-                        it["selected_images"] = [top_img] + [u for u in raw_imgs if u != top_img]
-                    elif not curr_sel:
-                        it["selected_images"] = [top_img] + ([u for u in raw_imgs if u != top_img] if len(raw_imgs) > 1 else [])
+                    if had_dup_all or had_dup_sel or not curr_sel or (len(curr_sel) <= 2 and len(raw_imgs) > 1):
+                        if is_custom_cover:
+                            it["selected_image"] = cand_cover
+                            it["image"] = cand_cover
+                            it["selected_images"] = [cand_cover] + [u for u in raw_imgs if u != cand_cover]
+                        else:
+                            it["selected_image"] = raw_imgs[0]
+                            it["image"] = raw_imgs[0]
+                            it["selected_images"] = list(raw_imgs)
+                        cost_changed = True
                 raw_ktw = (it.get("ktw_name") or it.get("name") or sku).strip()
                 it["ktw_name"] = raw_ktw
                 rec_seo = build_shopee_seo_title(
