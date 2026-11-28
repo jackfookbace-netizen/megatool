@@ -77,8 +77,8 @@ def save_shop(shop_data: dict) -> dict:
     if "min_profit" in shop_data:
         shop_data["min_profit"] = round(float(shop_data["min_profit"]), 2)
     shops[shop_id] = shop_data
-    with open(SHOPS_FILE, "w", encoding="utf-8") as f:
-        json.dump(shops, f, ensure_ascii=False, indent=2)
+    from app.storage_service import save_json_store
+    save_json_store("shops.json", shops)
     return shop_data
 
 def calculate_shop_price(cost_price: float, shop_id: str = "shop_1") -> float:

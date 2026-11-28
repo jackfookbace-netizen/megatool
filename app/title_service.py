@@ -24,11 +24,9 @@ def _load_titles() -> Dict[str, dict]:
 
 
 def _save_titles(data: Dict[str, dict]):
-    tmp = TITLES_FILE + ".tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, TITLES_FILE)
+        from app.storage_service import save_json_store
+        save_json_store("shopee_custom_titles.json", data)
     except Exception as e:
         print("Error saving shopee_custom_titles.json:", e)
 
@@ -88,10 +86,7 @@ def delete_custom_shopee_title(sku: str) -> Optional[str]:
                     it["has_custom_seo_title"] = False
                     updated = True
             if updated:
-                tmp = LISTED_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(listed, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, LISTED_FILE)
+                save_json_store("listed_products.json", listed)
     except Exception as e:
         print("Error restoring recommended title in listed_products.json:", e)
 
@@ -112,10 +107,7 @@ def delete_custom_shopee_title(sku: str) -> Optional[str]:
                         it["has_custom_seo_title"] = False
                         c_updated = True
             if c_updated:
-                tmp = CART_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(cart_data, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, CART_FILE)
+                save_json_store("cart.json", cart_data)
     except Exception as e:
         print("Error restoring recommended title in cart.json:", e)
 
@@ -126,10 +118,7 @@ def delete_custom_shopee_title(sku: str) -> Optional[str]:
                 cust_data = json.load(f)
             if clean_sku in cust_data and isinstance(cust_data[clean_sku], dict):
                 cust_data[clean_sku].pop("shopee_title", None)
-                tmp = CUST_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(cust_data, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, CUST_FILE)
+                save_json_store("cover_customizations.json", cust_data)
     except Exception as e:
         print("Error clearing custom title in cover_customizations.json:", e)
 
@@ -194,10 +183,7 @@ def save_custom_shopee_title(sku: str, title: str, source: str = "manual") -> bo
                     shop_items[clean_sku]["shopee_title"] = clean_title
                     updated = True
             if updated:
-                tmp = LISTED_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(listed, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, LISTED_FILE)
+                save_json_store("listed_products.json", listed)
     except Exception as e:
         print("Error syncing title to listed_products.json:", e)
 
@@ -214,10 +200,7 @@ def save_custom_shopee_title(sku: str, title: str, source: str = "manual") -> bo
                             it["shopee_title"] = clean_title
                             c_updated = True
             if c_updated:
-                tmp = CART_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(cart_data, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, CART_FILE)
+                save_json_store("cart.json", cart_data)
     except Exception as e:
         print("Error syncing title to cart.json:", e)
 
@@ -232,10 +215,7 @@ def save_custom_shopee_title(sku: str, title: str, source: str = "manual") -> bo
         if cust_data[clean_sku].get("shopee_title") != clean_title:
             cust_data[clean_sku]["shopee_title"] = clean_title
             cust_data[clean_sku]["updated_at"] = int(time.time())
-            tmp = CUST_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(cust_data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, CUST_FILE)
+            save_json_store("cover_customizations.json", cust_data)
     except Exception as e:
         print("Error syncing title to cover_customizations.json:", e)
 

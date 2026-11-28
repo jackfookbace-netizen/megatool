@@ -34,6 +34,7 @@ from app.title_service import (
     get_all_custom_shopee_titles, import_shopee_titles_from_excel,
     delete_custom_shopee_title
 )
+from app.storage_service import save_json_store, sync_all_from_db_to_disk, get_db_status
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -47,8 +48,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Ensure static folders
+# Ensure static folders and hydrate persistent stores from Neon PostgreSQL if configured
 os.makedirs("app/static/covers", exist_ok=True)
+sync_all_from_db_to_disk()
 
 SAVED_COVERS_FILE = "app/data/saved_covers.json"
 
@@ -92,8 +94,7 @@ def _load_saved_covers_db() -> dict:
 def _save_saved_covers_db(db: dict):
     os.makedirs(os.path.dirname(SAVED_COVERS_FILE), exist_ok=True)
     clean_db = {k: _deduplicate_sku_covers(v) for k, v in (db or {}).items()}
-    with open(SAVED_COVERS_FILE, "w", encoding="utf-8") as f:
-        json.dump(clean_db, f, ensure_ascii=False, indent=2)
+    save_json_store("saved_covers.json", clean_db)
 
 @app.get("/static/covers/{filename}")
 def serve_cover_image(filename: str):
@@ -518,8 +519,7 @@ def api_save_cart(req: SaveCartRequest):
     try:
         import json
         from app.seo_service import build_shopee_seo_title
-        with open(cart_file, "w", encoding="utf-8") as f:
-            json.dump(cdata, f, ensure_ascii=False, indent=2)
+        save_json_store("cart.json", cdata)
         # Also persist any customized shopee_title in cart items into shopee_custom_titles.json
         # Online Image Orders Sync: persist any custom image orders from cart items
         orders_file = "app/data/image_orders.json"
@@ -530,16 +530,19 @@ def api_save_cart(req: SaveCartRequest):
                     orders_db = json.load(f)
             except Exception:
                 pass
+        orders_changed = False
         for it in (req.items or []):
             if isinstance(it, dict):
                 sku = (it.get("sku") or "").strip()
                 if sku and it.get("custom_image_order") and isinstance(it["custom_image_order"], list):
-                    orders_db[sku] = it["custom_image_order"]
-        try:
-            with open(orders_file, "w", encoding="utf-8") as f:
-                json.dump(orders_db, f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
+                    if orders_db.get(sku) != it["custom_image_order"]:
+                        orders_db[sku] = it["custom_image_order"]
+                        orders_changed = True
+        if orders_changed:
+            try:
+                save_json_store("image_orders.json", orders_db)
+            except Exception:
+                pass
 
         for it in (req.items or []):
             if isinstance(it, dict):
@@ -664,8 +667,7 @@ def api_save_image_orders(req: ImageOrderRequest):
             pass
     orders_db[req.sku] = req.images
     try:
-        with open(orders_file, "w", encoding="utf-8") as f:
-            json.dump(orders_db, f, ensure_ascii=False, indent=2)
+        save_json_store("image_orders.json", orders_db)
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -887,9 +889,7 @@ def api_save_cover_customizations(req: CoverCustomizationRequest):
         "updated_at": int(time.time())
     }
     try:
-        import json
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        save_json_store("cover_customizations.json", data)
         if req.shopee_title and req.shopee_title.strip():
             save_custom_shopee_title(req.sku, req.shopee_title.strip(), source="cover_modal")
         if req.custom_image_order and isinstance(req.custom_image_order, list):
@@ -903,8 +903,7 @@ def api_save_cover_customizations(req: CoverCustomizationRequest):
                 except Exception:
                     pass
             orders_db[req.sku] = req.custom_image_order
-            with open(orders_file, "w", encoding="utf-8") as f:
-                json.dump(orders_db, f, ensure_ascii=False, indent=2)
+            save_json_store("image_orders.json", orders_db)
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1102,8 +1101,7 @@ def api_preview_cover(req: PreviewRequest):
                         "shopee_title": prev_t or get_custom_shopee_title(req.sku),
                         "updated_at": int(time.time())
                     }
-                    with open(cust_file, "w", encoding="utf-8") as f:
-                        json.dump(cust_data, f, ensure_ascii=False, indent=2)
+                    save_json_store("cover_customizations.json", cust_data)
                 except Exception as ce:
                     print("Auto-save cover_customizations error:", ce)
 
@@ -1511,8 +1509,7 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
             processed_count += 1
 
     _save_saved_covers_db(saved_db)
-    with open(cart_file, "w", encoding="utf-8") as f:
-        json.dump(cart_data, f, ensure_ascii=False, indent=2)
+    save_json_store("cart.json", cart_data)
 
     # Single serialized background CDN queue worker (prevents spawning 18 parallel threads & RAM spikes on 512MB Render)
     if bg_upload_jobs:
@@ -1568,8 +1565,7 @@ def _batch_cdn_worker_loop():
                                     ci["cdn_url"] = cdn_res
                                     changed = True
                             if changed:
-                                with open(cart_file, "w", encoding="utf-8") as cf:
-                                    json.dump(c_all, cf, ensure_ascii=False, indent=2)
+                                save_json_store("cart.json", c_all)
                     except Exception:
                         pass
             except Exception as ue:
@@ -1578,6 +1574,11 @@ def _batch_cdn_worker_loop():
                 _BATCH_CDN_Q.task_done()
         except Exception:
             time.sleep(1)
+
+@app.get("/api/db/status")
+def api_db_status(request: Request, authorization: Optional[str] = Header(None)):
+    require_auth(request, authorization)
+    return get_db_status()
 
 @app.get("/api/ktw/auth-status")
 def api_ktw_auth_status(request: Request, authorization: Optional[str] = Header(None)):

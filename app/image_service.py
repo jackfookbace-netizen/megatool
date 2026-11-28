@@ -2003,8 +2003,8 @@ def _load_collages_db() -> dict:
 def _save_collages_db(data: dict):
     os.makedirs(os.path.dirname(COLLAGES_DATA_FILE), exist_ok=True)
     try:
-        with open(COLLAGES_DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        from app.storage_service import save_json_store
+        save_json_store("product_collages.json", data)
     except Exception as e:
         print("Error saving product_collages.json:", e)
 

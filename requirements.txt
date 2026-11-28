@@ -6,3 +6,4 @@ openpyxl>=3.1.0
 Pillow>=10.0.0
 pydantic>=2.0.0
 python-multipart>=0.0.9
+pg8000>=1.31.0

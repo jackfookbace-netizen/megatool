@@ -54,10 +54,8 @@ def _read_all_raw() -> Dict[str, Dict[str, dict]]:
     return {"shop_1": {}, "shop_2": {}}
 
 def _write_all_raw(data: Dict[str, Dict[str, dict]]):
-    tmp_file = DATA_FILE + ".tmp"
-    with open(tmp_file, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp_file, DATA_FILE)
+    from app.storage_service import save_json_store
+    save_json_store("listed_products.json", data)
 
 import threading
 
