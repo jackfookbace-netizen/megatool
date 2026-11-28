@@ -318,12 +318,24 @@ def api_save_listed(req: AttachShopeeRequest, request: Request, authorization: O
 
 class BulkAttachShopeeRequest(BaseModel):
     shop_id: Optional[str] = "shop_1"
+    replace_all: Optional[bool] = False
     items: List[AttachShopeeRequest] = []
+
+@app.delete("/api/listed-all")
+def api_clear_listed_all(request: Request, authorization: Optional[str] = Header(None), shop_id: Optional[str] = Query("shop_1")):
+    user = require_auth(request, authorization)
+    from app.listed_service import clear_listed_products
+    removed = clear_listed_products(shop_id=shop_id or "shop_1")
+    return {"success": True, "shop_id": shop_id or "shop_1", "removed_count": removed}
 
 @app.post("/api/listed/bulk-attach")
 def api_bulk_save_listed(req: BulkAttachShopeeRequest, request: Request, authorization: Optional[str] = Header(None)):
     user = require_auth(request, authorization)
     target_shop = req.shop_id or "shop_1"
+    cleared_count = 0
+    if req.replace_all:
+        from app.listed_service import clear_listed_products
+        cleared_count = clear_listed_products(shop_id=target_shop)
     saved = []
     skipped = []
     for it in (req.items or []):
@@ -350,6 +362,7 @@ def api_bulk_save_listed(req: BulkAttachShopeeRequest, request: Request, authori
     return {
         "success": True,
         "shop_id": target_shop,
+        "cleared_count": cleared_count,
         "total_received": len(req.items or []),
         "saved_count": len(saved),
         "skipped_count": len(skipped),

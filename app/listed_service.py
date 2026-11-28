@@ -359,6 +359,13 @@ def delete_listed_product(sku: str, shop_id: str = "shop_1") -> bool:
         return True
     return False
 
+def clear_listed_products(shop_id: str = "shop_1") -> int:
+    raw_data = _read_all_raw()
+    prev_count = len(raw_data.get(shop_id, {}))
+    raw_data[shop_id] = {}
+    _write_all_raw(raw_data)
+    return prev_count
+
 def clone_product_to_shop(
     sku: str, 
     from_shop_id: str = "shop_1", 
