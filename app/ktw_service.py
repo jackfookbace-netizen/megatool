@@ -1,3 +1,4 @@
+import os
 import requests
 import json
 import urllib.parse
@@ -16,13 +17,16 @@ HEADERS_AUTH = {
     "Content-Type": "application/x-www-form-urlencoded"
 }
 
-AUTH_DATA = {
-    "client_id": "asm",
-    "client_secret": "secret",
-    "grant_type": "password",
-    "username": "11253",
-    "password": "12341234"
-}
+def _get_auth_data():
+    return {
+        "client_id": os.environ.get("KTW_CLIENT_ID", "asm").strip() or "asm",
+        "client_secret": os.environ.get("KTW_CLIENT_SECRET", "secret").strip() or "secret",
+        "grant_type": "password",
+        "username": os.environ.get("KTW_USERNAME", "11253").strip() or "11253",
+        "password": os.environ.get("KTW_PASSWORD", "12341234").strip() or "12341234",
+    }
+
+AUTH_DATA = _get_auth_data()
 
 # Official wholesale dealer costs and suggested retail prices (Shop: พรเจริญ)
 DEALER_MASTER_COSTS = {
@@ -62,14 +66,24 @@ _TOKEN_LOCK = threading.Lock()
 def refresh_token():
     global _cached_token
     with _TOKEN_LOCK:
-        try:
-            r = _HTTP_SESSION.post(AUTH_URL, data=AUTH_DATA, headers=HEADERS_AUTH, timeout=10)
-            if r.status_code == 200:
-                token_json = r.json()
-                _cached_token = token_json.get("access_token", _cached_token)
-                return _cached_token
-        except Exception as e:
-            print("KTW auth token refresh error:", e)
+        auth_payload = _get_auth_data()
+        # Try configured client_id first, then common SAP Commerce storefront client_ids if unauthorized
+        client_candidates = [auth_payload["client_id"]]
+        for alt_cid in ("mobile_android", "ktw", "asm"):
+            if alt_cid not in client_candidates:
+                client_candidates.append(alt_cid)
+        for cid in client_candidates:
+            try:
+                payload = dict(auth_payload, client_id=cid)
+                r = _HTTP_SESSION.post(AUTH_URL, data=payload, headers=HEADERS_AUTH, timeout=10)
+                if r.status_code == 200:
+                    token_json = r.json()
+                    tok = token_json.get("access_token")
+                    if tok:
+                        _cached_token = tok
+                        return _cached_token
+            except Exception as e:
+                print(f"KTW auth token refresh error (client_id={cid}):", e)
         return _cached_token
 
 def get_token():

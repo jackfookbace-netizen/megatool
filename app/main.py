@@ -1579,6 +1579,22 @@ def _batch_cdn_worker_loop():
         except Exception:
             time.sleep(1)
 
+@app.get("/api/ktw/auth-status")
+def api_ktw_auth_status(request: Request, authorization: Optional[str] = Header(None)):
+    require_auth(request, authorization)
+    from app.ktw_service import refresh_token, get_product_detail, _get_auth_data
+    ad = _get_auth_data()
+    tok = refresh_token()
+    probe = get_product_detail("P171-WARRIOR130", force_refresh=True) or {}
+    pr = probe.get("price")
+    return {
+        "username": ad.get("username"),
+        "has_token": bool(tok),
+        "probe_sku": "P171-WARRIOR130",
+        "probe_price": pr,
+        "prices_working": bool(isinstance(pr, dict) and float(pr.get("value") or 0) > 0)
+    }
+
 @app.get("/api/stats")
 def api_stats():
     return {
