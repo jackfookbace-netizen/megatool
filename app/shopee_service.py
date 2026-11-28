@@ -150,7 +150,9 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
             return (img_idx, raw_img_url)
         return (img_idx, None)
 
-    cur_tmpl_type = template_type if img_idx == 0 else "standard"
+    # Auto-Spec covers are already pre-rendered & saved in "รูปปกที่แต่งแล้ว" (handled by is_already_framed above).
+    # Raw KTW angle photos with per-image framing ON always receive the clean Standard shop template frame.
+    cur_tmpl_type = "standard"
     info = item_info or {}
     c_model = info.get('custom_model')
     c_cat = info.get('custom_category')

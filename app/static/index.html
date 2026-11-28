@@ -2299,7 +2299,19 @@
                                         👑 ใช้รูปแต่งแถวล่างเป็นปก #1
                                     </span>
                                 </div>
-                                <div class="flex items-center space-x-2 text-[11px]">
+                                <div class="flex items-center space-x-2 text-[11px] flex-wrap gap-y-1">
+                                    <button type="button" @click="frameAllImages()"
+                                            class="text-emerald-700 hover:text-emerald-900 hover:underline font-bold"
+                                            title="เปิดใส่กรอบ Template ให้รูปมุมต่างๆ ทุกรูป">
+                                        🖼️ ใส่กรอบทุกรูป
+                                    </button>
+                                    <span class="text-slate-300">|</span>
+                                    <button type="button" @click="unframeAllImages()"
+                                            class="text-slate-600 hover:text-slate-900 hover:underline font-semibold"
+                                            title="ถอดกรอบออกทุกรูป (แล้วค่อยกดเลือกใส่เฉพาะรูปที่ต้องการได้)">
+                                        🚫 ไม่ใส่กรอบทุกรูป
+                                    </button>
+                                    <span class="text-slate-300">|</span>
                                     <button type="button" @click="selectAllImages()" 
                                             class="text-blue-600 hover:text-blue-800 hover:underline">
                                         เลือกทุกรูป
@@ -2313,14 +2325,14 @@
                                     <button type="button" @click="revertToOriginalCover()" 
                                             class="text-amber-700 hover:text-amber-900 hover:underline flex items-center space-x-1"
                                             title="ยกเลิกการใช้รูปแต่ง แล้วกลับไปใช้รูปต้นฉบับ KTW เป็นรูปปก">
-                                        <span>📷 ใช้รูปต้นฉบับ KTW เป็นปก</span>
+                                        <span>📷 ใช้รูปต้นฉบับเป็นปก</span>
                                     </button>
                                 </div>
                             </div>
 
-                            <p class="text-[11px] text-slate-500 mb-2 px-1 flex items-center justify-between">
-                                <span>💡 คลิกปุ่ม <strong class="text-orange-600 font-mono">◀ / ▶</strong> เพื่อย้ายลำดับรูป หรือคลิก <strong class="text-rose-600">✕</strong> บนรูปต้นฉบับที่ซ้ำกับรูปปกเพื่อตัดออกได้เลย</span>
-                                <span class="font-bold text-orange-600 font-mono" x-text="'กำลังดูพรีวิว: รูปที่ #' + (selectedImageIndex + 1)"></span>
+                            <p class="text-[11px] text-slate-500 mb-2 px-1 flex items-center justify-between gap-2 flex-wrap">
+                                <span>💡 คลิก <strong class="text-emerald-700">🖼️ กรอบ / ไม่กรอบ</strong> ใต้แต่ละรูปเพื่อเลือกใส่กรอบแยกทีละใบได้อิสระ • รูป Auto-Spec อยู่ในช่อง <strong class="text-orange-600">รูปปกที่แต่งแล้ว</strong> ด้านล่าง</span>
+                                <span class="font-bold text-orange-600 font-mono" x-text="viewingSavedCover ? 'กำลังดูพรีวิว: 🎨 รูปปกที่แต่งแล้ว (Auto-Spec)' : ('กำลังดูพรีวิว: รูปที่ #' + (selectedImageIndex + 1))"></span>
                             </p>
 
                             <div class="flex items-center space-x-2.5 overflow-x-auto max-w-full p-1 pb-2">
@@ -2329,12 +2341,12 @@
                                         <button type="button"
                                                 @click="selectImageAngle(idx)"
                                                 :class="[
-                                                    selectedImageIndex === idx ? 'border-blue-600 ring-2 ring-blue-400 opacity-100 scale-105 shadow-md bg-blue-50/20' : 'border-slate-200 opacity-80 hover:opacity-100 bg-white',
+                                                    (!viewingSavedCover && selectedImageIndex === idx) ? 'border-blue-600 ring-2 ring-blue-400 opacity-100 scale-105 shadow-md bg-blue-50/20' : 'border-slate-200 opacity-85 hover:opacity-100 bg-white',
                                                     isImageExcluded(idx) ? 'opacity-30 grayscale border-rose-300 bg-rose-50/50' : ''
                                                 ]"
                                                 class="w-14 h-14 rounded-xl border-2 p-0.5 flex items-center justify-center transition-all cursor-pointer relative overflow-hidden">
                                             <img :src="img" @error="onImageLoadError(idx, img)" class="w-full h-full object-contain pointer-events-none">
-                                            <img x-show="coverMode !== 'original' && !isImageUnframed(img) && !isCollageImage(img)"
+                                            <img x-show="!isImageUnframed(img) && !isCollageImage(img)"
                                                  :src="getShopFrameOverlayUrl()"
                                                  class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none">
                                             
@@ -2344,17 +2356,17 @@
                                                 👑 #1 ปก Original
                                             </span>
 
-                                            <!-- In Custom Mode: this is viewing angle, show angle number with blue background if selected -->
+                                            <!-- Show angle number -->
                                             <span x-show="!(coverMode === 'original' && selectedImageIndex === idx) && !isImageExcluded(idx)" 
-                                                  :class="selectedImageIndex === idx ? 'bg-blue-600 text-white' : 'bg-slate-800/80 text-white'"
+                                                  :class="(!viewingSavedCover && selectedImageIndex === idx) ? 'bg-blue-600 text-white' : 'bg-slate-800/80 text-white'"
                                                   class="absolute bottom-0 inset-x-0 text-[8px] py-0.5 text-center font-bold font-mono tracking-tight"
                                                   x-text="'รูปที่ #' + (idx + 1)">
                                             </span>
 
                                             <!-- Unframed Badge -->
                                             <span x-show="isImageUnframed(img) && !isCollageImage(img)" 
-                                                  class="absolute top-0.5 left-0.5 bg-slate-700 text-white text-[7px] px-1 py-0.5 rounded font-bold shadow-xs">
-                                                ไม่ใส่กรอบ
+                                                  class="absolute top-0.5 left-0.5 bg-slate-700/90 text-white text-[7px] px-1 py-0.5 rounded font-bold shadow-xs">
+                                                ไม่กรอบ
                                             </span>
 
                                             <!-- Collage Badge -->
@@ -2390,8 +2402,18 @@
                                             <span x-show="isImageExcluded(idx)">+</span>
                                         </button>
 
+                                        <!-- Per-Image Direct Frame Toggle Pill -->
+                                        <button x-show="!isCollageImage(img) && !isImageExcluded(idx)"
+                                                type="button"
+                                                @click.stop="toggleImageFrame(idx)"
+                                                :class="isImageUnframed(img) ? 'bg-slate-100 hover:bg-emerald-50 text-slate-500 hover:text-emerald-700 border-slate-300' : 'bg-emerald-100 hover:bg-rose-50 text-emerald-800 hover:text-rose-700 border-emerald-300'"
+                                                class="mt-1 w-14 py-0.5 rounded-md border text-[8.5px] font-bold transition-all cursor-pointer text-center leading-tight"
+                                                :title="isImageUnframed(img) ? 'คลิกเพื่อใส่กรอบ Template ให้รูปนี้' : 'คลิกเพื่อถอดกรอบ Template ออกจากรูปนี้'">
+                                            <span x-text="isImageUnframed(img) ? 'ไม่กรอบ' : '🖼️ กรอบ'"></span>
+                                        </button>
+
                                         <!-- Reorder Arrows Row -->
-                                        <div class="flex items-center justify-between w-full mt-1 px-0.5">
+                                        <div class="flex items-center justify-between w-full mt-0.5 px-0.5">
                                             <button type="button" 
                                                     @click.stop="moveImageOrder(idx, idx - 1)" 
                                                     :disabled="idx === 0"
@@ -2535,16 +2557,17 @@
                                            class="mt-1 w-4 h-4 text-orange-600 rounded border-slate-300 focus:ring-orange-500 cursor-pointer">
                                     <div class="flex-1">
                                         <div class="flex items-center justify-between">
-                                            <span class="text-xs font-bold text-slate-800">ใส่กรอบรูปแบรนด์ <span x-text="currentShop?.brand_display || shopName || 'MEGATOOL'"></span> (Template)</span>
-                                            <span x-show="customUseTemplate" class="text-[10px] bg-orange-600 text-white font-bold px-2 py-0.5 rounded-md shadow-xs">เปิดใช้งาน</span>
-                                            <span x-show="!customUseTemplate" class="text-[10px] bg-slate-600 text-white font-bold px-2 py-0.5 rounded-md">ใช้รูปต้นฉบับ</span>
+                                            <span class="text-xs font-bold text-slate-800">ใส่กรอบรูปแบรนด์ <span x-text="currentShop?.brand_display || shopName || 'MEGATOOL'"></span> (<span x-text="'รูปที่ #' + (selectedImageIndex + 1)"></span>)</span>
+                                            <span x-show="customUseTemplate" class="text-[10px] bg-orange-600 text-white font-bold px-2 py-0.5 rounded-md shadow-xs">รูปนี้ใส่กรอบ</span>
+                                            <span x-show="!customUseTemplate" class="text-[10px] bg-slate-600 text-white font-bold px-2 py-0.5 rounded-md">รูปนี้ไม่ใส่กรอบ</span>
                                         </div>
+                                        <p class="text-[10px] text-slate-500 mt-0.5">เลือกเปิด/ปิดกรอบแยกเฉพาะรูปที่เลือกดูอยู่ได้อิสระ (หรือกดปุ่ม <b>🖼️ กรอบ / ไม่กรอบ</b> ใต้รูปแต่ละใบ)</p>
                                     </div>
                                 </label>
                             </div>
 
                             <!-- Toggle Switch: Standard vs Auto-Spec Template -->
-                            <div x-show="customUseTemplate" class="p-2.5 bg-white rounded-2xl border border-slate-200 shadow-xs space-y-2">
+                            <div class="p-2.5 bg-white rounded-2xl border border-slate-200 shadow-xs space-y-2">
                                 <div class="flex items-center justify-between">
                                     <label class="block text-xs font-bold text-slate-800 flex items-center space-x-1.5">
                                         <i data-lucide="layers" class="w-3.5 h-3.5 text-orange-600"></i>
@@ -2573,7 +2596,7 @@
                             </div>
 
                             <!-- ALL EDITABLE TEXT CONTROLS -->
-                            <div x-show="customUseTemplate && coverTemplateType === 'auto_spec'" class="space-y-3">
+                            <div x-show="coverTemplateType === 'auto_spec'" class="space-y-3">
                                 <!-- Group 1: Category & Model -->
                                 <div class="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
                                     <div class="flex items-center justify-between">
@@ -2699,7 +2722,7 @@
                                 </div>
                             </div>
 
-                            <button @click="generatePreviewCover()" :disabled="generatingPreview || !customUseTemplate"
+                            <button @click="generatePreviewCover()" :disabled="generatingPreview"
                                     class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow transition-all flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-40">
                                 <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
                                 <span>⚡ กดอัปเดตรูปแต่งใหม่</span>
@@ -3698,6 +3721,7 @@
                 customUseTemplate: true,
                 coverTemplateType: 'auto_spec',
                 coverMode: 'custom',
+                viewingSavedCover: false,
                 userManuallyTurnedOffTemplate: false,
                 unframedUrls: [],
                 openedFromCart: false,
@@ -6319,27 +6343,54 @@ toggleListedSort(field) {
                     if (!this.activePreviewItem?.all_images) return;
                     const img = this.activePreviewItem.all_images[idx];
                     if (!img) return;
+                    this.viewingSavedCover = false;
+                    this.selectedImageIndex = idx;
+                    this.renderedCoverUrl = null;
                     if (this.isImageUnframed(img)) {
-                        // Re-enable MEGATOOL frame for this image (0ms instant frame overlay)
+                        // Enable MEGATOOL Standard Frame ONLY for this specific angle
                         this.unframedUrls = this.unframedUrls.filter(u => u !== img);
-                        if (this.selectedImageIndex === idx) {
-                            this.customUseTemplate = true;
-                            const tmpl = this.coverTemplateType || 'auto_spec';
-                            const existing = (this.savedCoverImages || []).find(c =>
-                                typeof c === 'object' && c && c.image_url === img && (c.template_type || 'auto_spec') === tmpl
-                            );
-                            this.renderedCoverUrl = existing ? (existing.cdn_url || existing.url) : null;
-                        }
+                        this.customUseTemplate = true;
                     } else {
-                        // Remove frame from this image (0ms raw image)
+                        // Remove frame ONLY from this specific angle
                         if (!this.unframedUrls.includes(img)) {
                             this.unframedUrls.push(img);
                         }
-                        if (this.selectedImageIndex === idx) {
-                            this.customUseTemplate = false;
-                            this.renderedCoverUrl = null;
-                        }
+                        this.customUseTemplate = false;
                     }
+                    const sku = this.activePreviewItem.sku || this.activePreviewItem.code;
+                    if (sku) {
+                        const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
+                        if (cartItem) {
+                            cartItem.use_template = true;
+                            cartItem.unframed_images = [...this.unframedUrls];
+                            this.saveCartToStorage();
+                        }
+                        this.saveCurrentCoverCustomizations(sku);
+                    }
+                    this.$nextTick(() => lucide.createIcons());
+                },
+
+                frameAllImages() {
+                    if (!this.activePreviewItem?.all_images) return;
+                    this.unframedUrls = [];
+                    this.customUseTemplate = true;
+                    const sku = this.activePreviewItem.sku || this.activePreviewItem.code;
+                    if (sku) {
+                        const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
+                        if (cartItem) {
+                            cartItem.use_template = true;
+                            cartItem.unframed_images = [];
+                            this.saveCartToStorage();
+                        }
+                        this.saveCurrentCoverCustomizations(sku);
+                    }
+                    this.$nextTick(() => lucide.createIcons());
+                },
+
+                unframeAllImages() {
+                    if (!this.activePreviewItem?.all_images) return;
+                    this.unframedUrls = [...this.activePreviewItem.all_images.filter(u => u && !this.isCollageImage(u))];
+                    this.customUseTemplate = false;
                     const sku = this.activePreviewItem.sku || this.activePreviewItem.code;
                     if (sku) {
                         const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
@@ -6360,18 +6411,15 @@ toggleListedSort(field) {
                     const curAngleImg = imgs[this.selectedImageIndex] || this.activePreviewItem?.image;
                     
                     if (mode === 'original') {
-                        this.customUseTemplate = false;
-                        this.userManuallyTurnedOffTemplate = true;
+                        this.viewingSavedCover = false;
                         this.activeCustomCoverUrl = null;
                         this.renderedCoverUrl = null;
-                        // Mark only the cover photo as unframed, so subsequent images keep their MEGATOOL frame by default
-                        if (curAngleImg && !this.unframedUrls.includes(curAngleImg)) {
-                            this.unframedUrls.push(curAngleImg);
-                        }
+                        // Keep each angle's independent frame choice intact
+                        this.customUseTemplate = !this.isImageUnframed(curAngleImg);
                         if (sku) {
                             const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
                             if (cartItem) {
-                                cartItem.use_template = true; // Every product has template enabled by default
+                                cartItem.use_template = true;
                                 cartItem.unframed_images = [...this.unframedUrls];
                                 cartItem.cdn_url = null;
                                 cartItem.selected_image = curAngleImg;
@@ -6384,11 +6432,6 @@ toggleListedSort(field) {
                         }
                         this.saveCurrentCoverCustomizations(sku);
                     } else {
-                        this.customUseTemplate = true;
-                        this.userManuallyTurnedOffTemplate = false;
-                        if (curAngleImg) {
-                            this.unframedUrls = (this.unframedUrls || []).filter(u => u !== curAngleImg);
-                        }
                         if (this.savedCoverImages && this.savedCoverImages.length > 0) {
                             const tmpl = this.coverTemplateType || 'auto_spec';
                             const matched = this.savedCoverImages.find(c => 
@@ -6400,6 +6443,7 @@ toggleListedSort(field) {
                                 this.selectCustomCoverAsActive(this.savedCoverImages[0]);
                             }
                         } else {
+                            this.viewingSavedCover = false;
                             this.renderedCoverUrl = null;
                             this.activeCustomCoverUrl = null;
                             this.generatingPreview = false;
@@ -6421,8 +6465,7 @@ toggleListedSort(field) {
                     
                     if (asEdited) {
                         this.coverMode = 'custom';
-                        this.customUseTemplate = true;
-                        this.userManuallyTurnedOffTemplate = false;
+                        this.viewingSavedCover = true;
                         const tmpl = this.coverTemplateType || 'auto_spec';
                         const existing = (this.savedCoverImages || []).find(c => 
                             typeof c === 'object' && c && c.image_url === targetImg && (c.template_type || 'auto_spec') === tmpl
@@ -6435,13 +6478,10 @@ toggleListedSort(field) {
                         }
                     } else {
                         this.coverMode = 'original';
-                        this.customUseTemplate = false;
-                        this.userManuallyTurnedOffTemplate = true;
-                        this.renderedCoverUrl = targetImg;
+                        this.viewingSavedCover = false;
+                        this.renderedCoverUrl = null;
                         this.activeCustomCoverUrl = null;
-                        if (targetImg && !this.unframedUrls.includes(targetImg)) {
-                            this.unframedUrls.push(targetImg);
-                        }
+                        this.customUseTemplate = !this.isImageUnframed(targetImg);
                         const sku = this.activePreviewItem.sku || this.activePreviewItem.code;
                         if (sku) {
                             const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
@@ -6849,15 +6889,14 @@ toggleListedSort(field) {
                             this.renderedCoverUrl = first;
                             this.activeCustomCoverUrl = first;
                         }
-                        if (this.coverMode === 'custom' && curImg) {
-                            this.unframedUrls = (this.unframedUrls || []).filter(u => u !== curImg);
-                        }
-                        this.customUseTemplate = !this.isImageUnframed(curImg) && this.coverMode !== 'original';
+                        this.viewingSavedCover = (this.coverMode === 'custom');
+                        this.customUseTemplate = !this.isImageUnframed(curImg);
                         this.generatingPreview = false;
                         this.$nextTick(() => lucide.createIcons());
                     } else {
                         // ZERO delay on open! Instant 2400x2400 MEGATOOL frame overlay is shown in 0ms
-                        this.customUseTemplate = !this.isImageUnframed(curImg) && this.coverMode !== 'original';
+                        this.viewingSavedCover = false;
+                        this.customUseTemplate = !this.isImageUnframed(curImg);
                         this.renderedCoverUrl = null;
                         this.generatingPreview = false;
                         this.$nextTick(() => lucide.createIcons());
@@ -6897,71 +6936,32 @@ toggleListedSort(field) {
                     if (this.isImageExcluded(idx)) {
                         this.excludedImageIndices = this.excludedImageIndices.filter(i => i !== idx);
                     }
-                    // Move the ONE single cursor to this angle
+                    // Show strictly the raw angle photo (+ its own individual frame ON/OFF) — NEVER hijack into Auto-Spec!
+                    // Auto-Spec covers live exclusively in the bottom "🎨 รูปปกที่แต่งแล้ว" gallery.
+                    this.viewingSavedCover = false;
                     this.selectedImageIndex = idx;
                     const imgUrl = (this.activePreviewItem?.all_images && this.activePreviewItem.all_images[idx]) || this.activePreviewItem?.image;
-                    
-                    // Check if this angle is unframed (user took frame off)
-                    const isUnframed = this.isImageUnframed(imgUrl) || this.coverMode === 'original';
-                    this.customUseTemplate = !isUnframed;
-
-                    if (isUnframed) {
-                        this.renderedCoverUrl = null;
-                        this.generatingPreview = false;
-                        return;
-                    }
-
-                    // Check if this angle already has a saved cover: show it immediately in 0ms!
-                    const tmpl = this.coverTemplateType || 'auto_spec';
-                    const existingForAngle = (this.savedCoverImages || []).find((c, cIdx) => {
-                        if (typeof c === 'object' && c) {
-                            if (c.image_url) {
-                                return c.image_url === imgUrl && (c.template_type || 'auto_spec') === tmpl;
-                            }
-                            return idx === 0 && cIdx === 0;
-                        }
-                        return idx === 0 && cIdx === 0;
-                    });
-                    if (existingForAngle && (existingForAngle.cdn_url || existingForAngle.url || typeof existingForAngle === 'string')) {
-                        this.selectCustomCoverAsActive(existingForAngle);
-                        return;
-                    }
-
-                    // Otherwise, display angle with instant 2400x2400 MEGATOOL frame PNG in 0ms - NEVER auto-generate spec!
+                    this.customUseTemplate = !this.isImageUnframed(imgUrl);
                     this.renderedCoverUrl = null;
                     this.generatingPreview = false;
                     this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
                 },
 
                 onTemplateToggleChange() {
-                    this.userManuallyTurnedOffTemplate = !this.customUseTemplate;
                     const currentIdx = this.selectedImageIndex;
                     const currentUrl = (this.activePreviewItem?.all_images && this.activePreviewItem.all_images[currentIdx]) || this.activePreviewItem?.image;
+                    this.viewingSavedCover = false;
+                    this.renderedCoverUrl = null;
+                    this.generatingPreview = false;
                     if (!this.customUseTemplate) {
-                        // User unchecks template -> remove frame, show raw photo immediately
-                        this.coverMode = 'original';
+                        // Uncheck -> remove frame ONLY from this specific angle
                         if (currentUrl && !this.unframedUrls.includes(currentUrl)) {
                             this.unframedUrls.push(currentUrl);
                         }
-                        this.renderedCoverUrl = null;
-                        this.activeCustomCoverUrl = null;
-                        this.generatingPreview = false;
                     } else {
-                        // User checks template -> apply MEGATOOL frame immediately
-                        this.coverMode = 'custom';
+                        // Check -> enable MEGATOOL Standard Frame ONLY for this specific angle
                         if (currentUrl) {
                             this.unframedUrls = this.unframedUrls.filter(u => u !== currentUrl);
-                        }
-                        const tmpl = this.coverTemplateType || 'auto_spec';
-                        const existing = (this.savedCoverImages || []).find(c =>
-                            typeof c === 'object' && c && c.image_url === currentUrl && (c.template_type || 'auto_spec') === tmpl
-                        );
-                        if (existing) {
-                            this.selectCustomCoverAsActive(existing);
-                        } else {
-                            this.renderedCoverUrl = null;
-                            this.activeCustomCoverUrl = null;
-                            this.generatingPreview = false;
                         }
                     }
                     const sku = this.activePreviewItem?.sku || this.activePreviewItem?.code;
@@ -6984,7 +6984,7 @@ toggleListedSort(field) {
                     const requestSku = sku;
                     const imgUrl = (this.activePreviewItem.all_images && this.activePreviewItem.all_images[currentIdx]) || this.activePreviewItem.image;
 
-                    if (!this.customUseTemplate || (imgUrl && (imgUrl.includes('collage_') || imgUrl.includes('comparison_')))) {
+                    if (imgUrl && (imgUrl.includes('collage_') || imgUrl.includes('comparison_'))) {
                         this.renderedCoverUrl = imgUrl;
                         this.generatingPreview = false;
                         return;
@@ -7019,6 +7019,7 @@ toggleListedSort(field) {
                             if (this.showPreviewModal && this.activePreviewItem && (this.activePreviewItem.sku || this.activePreviewItem.code) === requestSku) {
                                 if (this.selectedImageIndex === currentIdx) {
                                     this.coverMode = 'custom';
+                                    this.viewingSavedCover = true;
                                     this.renderedCoverUrl = data.cdn_url || data.preview_url;
                                     this.activeCustomCoverUrl = data.cdn_url || data.preview_url;
                                     this.saveRenderedCoverToList(requestSku, data.preview_url, data.cdn_url, imgUrl, tmplType);
@@ -7161,8 +7162,7 @@ toggleListedSort(field) {
                     const chosenUrl = (typeof cImg === 'object' && cImg.cdn_url) ? cImg.cdn_url : ((typeof cImg === 'object' && cImg.url) ? cImg.url : cImg);
                     if (!chosenUrl) return;
                     this.coverMode = 'custom';
-                    this.customUseTemplate = true;
-                    this.userManuallyTurnedOffTemplate = false;
+                    this.viewingSavedCover = true;
                     this.renderedCoverUrl = chosenUrl;
                     this.activeCustomCoverUrl = chosenUrl;
 
@@ -7701,7 +7701,7 @@ toggleListedSort(field) {
                 },
 
                 shouldShowInstantFrameOverlay() {
-                    if (!this.customUseTemplate || this.coverMode === 'original') return false;
+                    if (this.viewingSavedCover) return false;
                     const curImg = (this.activePreviewItem?.all_images && this.activePreviewItem.all_images[this.selectedImageIndex]) || this.activePreviewItem?.image;
                     if (!curImg || this.isImageUnframed(curImg) || this.isCollageImage(curImg)) return false;
                     const canvasUrl = this.getCanvasImageUrl();
@@ -7710,7 +7710,7 @@ toggleListedSort(field) {
                 },
 
                 shouldShowLightboxFrameOverlay(url) {
-                    if (!url || !this.customUseTemplate || this.coverMode === 'original') return false;
+                    if (!url || this.viewingSavedCover) return false;
                     if (this.isAlreadyRenderedCoverUrl(url) || this.isImageUnframed(url) || this.isCollageImage(url)) return false;
                     return true;
                 },
@@ -7720,21 +7720,13 @@ toggleListedSort(field) {
                 },
 
                 getCanvasImageUrl() {
+                    // 1. When viewing a saved Auto-Spec cover from the bottom gallery:
+                    if (this.viewingSavedCover && (this.renderedCoverUrl || this.activeCustomCoverUrl)) {
+                        return this.renderedCoverUrl || this.activeCustomCoverUrl;
+                    }
+                    // 2. Otherwise always show the selected raw angle photo (with instant frame overlay iff not unframed):
                     const curImg = (this.activePreviewItem?.all_images && this.activePreviewItem.all_images[this.selectedImageIndex]) || this.activePreviewItem?.image;
-                    if (!curImg) return '';
-
-                    // 1. If Original Mode or user turned frame off for this image:
-                    if (this.coverMode === 'original' || this.isImageUnframed(curImg) || !this.customUseTemplate) {
-                        return curImg;
-                    }
-
-                    // 2. If renderedCoverUrl is active for the currently viewed angle, display it:
-                    if (this.renderedCoverUrl) {
-                        return this.renderedCoverUrl;
-                    }
-
-                    // 3. Otherwise, return raw angle photo (and shouldShowInstantFrameOverlay() overlays the 2400x2400 Pillow-rendered MEGATOOL frame PNG in 0ms!)
-                    return curImg;
+                    return curImg || '';
                 },
 
                 isCoverSource(imgUrl) {
@@ -7925,13 +7917,15 @@ toggleListedSort(field) {
                     let cdnUrl = null;
 
                     if (this.coverMode === 'original') {
-                        const rawCover = finalImgs[this.selectedImageIndex] || finalImgs[0];
-                        coverImg = rawCover;
-                        orderedImgs = [rawCover, ...finalImgs.filter(u => u !== rawCover)];
-                        itemUseTemplate = false;
+                        const selAngle = (!this.isImageExcluded(this.selectedImageIndex) && allImgs[this.selectedImageIndex])
+                            ? allImgs[this.selectedImageIndex]
+                            : finalImgs[0];
+                        coverImg = selAngle;
+                        orderedImgs = [selAngle, ...finalImgs.filter(u => u !== selAngle)];
+                        itemUseTemplate = true; // Per-image framing is controlled strictly via unframed_images
                         cdnUrl = null;
                     } else {
-                        const activeCustomCover = this.renderedCoverUrl || this.activeCustomCoverUrl;
+                        const activeCustomCover = this.activeCustomCoverUrl || this.renderedCoverUrl;
                         coverImg = activeCustomCover || finalImgs[0];
                         orderedImgs = activeCustomCover 
                             ? [activeCustomCover, ...finalImgs.filter(u => u !== activeCustomCover)]
