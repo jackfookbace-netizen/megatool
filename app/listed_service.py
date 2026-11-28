@@ -270,7 +270,16 @@ def save_listed_product(
         
         raw_ktw_name = real_name
         brand = brand or existing.get("brand") or real_brand
-        image_url = image_url or existing.get("image_url") or real_img
+        is_unreliable_img = (
+            not image_url
+            or str(image_url).startswith("data:")
+            or "shopee" in str(image_url).lower()
+            or "susercontent" in str(image_url).lower()
+        )
+        if is_unreliable_img:
+            image_url = real_img or existing.get("image_url") or image_url
+        else:
+            image_url = image_url or existing.get("image_url") or real_img
     else:
         raw_ktw_name = existing.get("ktw_name") or existing.get("name") or clean_sku
         ktw_price = 0.0

@@ -217,12 +217,13 @@ function scrapeVisibleDom(shopIdFallback) {
     const lines = txt.split('\n').map(x => x.trim()).filter(Boolean);
     const title = (a.innerText || lines[0] || `สินค้า Shopee #${itemId}`).trim();
     const allSkus = Array.from(new Set(
-      (txt.match(/\b(?:KT-)?[A-Z]{1,3}\d{2,4}-[A-Za-z0-9\+\-_]+\b/g) || []).map(s => s.trim())
+      (txt.match(/(?<![A-Za-z0-9])(?:KT-)?[A-Z]{1,3}\d{2,4}-[A-Za-z0-9\+\-_]+(?![A-Za-z0-9\+])/g) || []).map(s => s.trim())
     ));
     const fallbackSkuMatch = txt.match(/(?:SKU|รหัสสินค้า)\s*[:：]?\s*([A-Za-z0-9\-\_\+]+)/i);
     const skuList = allSkus.length > 0 ? allSkus : [fallbackSkuMatch ? fallbackSkuMatch[1].trim() : `SHOPEE-${itemId}`];
     const priceMatches = (txt.match(/฿\s*([\d,]+(?:\.\d+)?)/g) || []).map(x => parseFloat(x.replace(/[฿,\s]/g, '')));
     const imgEl = row?.querySelector('img');
+    const cleanDomImg = (imgEl?.src && imgEl.src.startsWith('http')) ? imgEl.src : '';
     const url = shopIdFallback
       ? `https://shopee.co.th/product/${shopIdFallback}/${itemId}/`
       : `https://seller.shopee.co.th/portal/product/${itemId}`;
@@ -236,7 +237,7 @@ function scrapeVisibleDom(shopIdFallback) {
         name: title,
         variation_name: '',
         price: priceMatches[idx] || priceMatches[0] || 0,
-        image_url: imgEl?.src || ''
+        image_url: cleanDomImg
       });
     });
   }
