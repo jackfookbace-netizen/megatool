@@ -166,7 +166,12 @@ $('fetchBtn').addEventListener('click', async () => {
         <div class="item">
           <input type="checkbox" class="prod-chk" data-idx="${idx}" checked />
           <div style="min-width:0;flex:1;">
-            <div class="item-sku">${it.sku} ${it.price ? `• ฿${Number(it.price).toLocaleString()}` : ''}</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <span class="item-sku">${it.sku}</span>
+              <span style="display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:700;color:#0F172A;">
+                ฿<input type="number" class="prod-price" data-idx="${idx}" value="${it.price > 0 ? it.price : ''}" placeholder="ราคา" style="width:70px;padding:2px 5px;margin:0;font-size:11px;font-weight:700;text-align:right;border:1px solid #CBD5E1;border-radius:6px;" />
+              </span>
+            </div>
             <div class="item-name">${it.name || ''}${it.variation_name ? ` (${it.variation_name})` : ''}</div>
             <a class="item-url" href="${it.shopee_url}" target="_blank">${it.shopee_url}</a>
           </div>
@@ -176,7 +181,16 @@ $('fetchBtn').addEventListener('click', async () => {
       document.querySelectorAll('.prod-chk').forEach(chk => {
         chk.addEventListener('change', updateSyncButton);
       });
-      showStatus(`ดึงสำเร็จ! พบสินค้าขายอยู่บน Shopee ${res.productCount} รายการ (${state.fetchedItems.length} SKU) — กดส่งเข้าเว็บเราได้เลยครับ`, 'ok');
+      document.querySelectorAll('.prod-price').forEach(inp => {
+        inp.addEventListener('input', (e) => {
+          const idx = Number(e.target.dataset.idx);
+          if (state.fetchedItems[idx]) {
+            state.fetchedItems[idx].price = parseFloat(e.target.value) || 0;
+          }
+        });
+      });
+      const pricedCount = state.fetchedItems.filter(x => Number(x.price) > 0).length;
+      showStatus(`ดึงสำเร็จ! พบ ${res.productCount} รายการ (${state.fetchedItems.length} SKU • ดึงราคาได้ ${pricedCount}/${state.fetchedItems.length}) — กดส่งลิงก์+ราคาขายเข้าเว็บเราได้เลยครับ`, 'ok');
     }
     updateSyncButton();
   } catch (err) {

@@ -36,11 +36,43 @@ function normalizeImageUrl(imgId) {
 }
 
 function parsePrice(raw) {
-  if (raw == null) return 0;
-  if (typeof raw === 'number') return raw > 100000 ? Math.round(raw / 100000) : raw;
+  if (raw == null || raw === '') return 0;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return raw >= 100000 ? Math.round((raw / 100000) * 100) / 100 : raw;
+  }
   const s = String(raw).replace(/[,฿\s]/g, '');
   const m = s.match(/(\d+(?:\.\d+)?)/);
-  return m ? parseFloat(m[1]) : 0;
+  if (!m) return 0;
+  const n = parseFloat(m[1]);
+  return n >= 100000 && !m[1].includes('.') ? Math.round((n / 100000) * 100) / 100 : n;
+}
+
+function extractApiPrice(obj, fallbackObj = null) {
+  const candidates = [
+    obj?.price_info?.current_price,
+    obj?.price_info?.selling_price,
+    obj?.price_info?.original_price,
+    obj?.price_detail?.current_price,
+    obj?.price_detail?.selling_price,
+    obj?.price_detail?.original_price,
+    obj?.current_price,
+    obj?.selling_price,
+    obj?.min_price,
+    obj?.price,
+    fallbackObj?.price_info?.current_price,
+    fallbackObj?.price_info?.selling_price,
+    fallbackObj?.price_info?.original_price,
+    fallbackObj?.price_detail?.current_price,
+    fallbackObj?.price_detail?.selling_price,
+    fallbackObj?.min_price,
+    fallbackObj?.price
+  ];
+  for (const c of candidates) {
+    const p = parsePrice(c);
+    if (p > 0) return p;
+  }
+  return 0;
 }
 
 async function fetchViaShopeeApi() {
@@ -101,7 +133,7 @@ async function fetchViaShopeeApi() {
               shopee_url: shopeeUrl,
               name: title,
               variation_name: String(m.name || '').trim(),
-              price: parsePrice(m.price_detail?.selling_price ?? m.price ?? prod.price_detail?.selling_price ?? prod.price),
+              price: extractApiPrice(m, prod),
               image_url: imgUrl
             });
           }
@@ -114,7 +146,7 @@ async function fetchViaShopeeApi() {
               shopee_url: shopeeUrl,
               name: title,
               variation_name: '',
-              price: parsePrice(prod.price_detail?.selling_price ?? prod.price),
+              price: extractApiPrice(prod),
               image_url: imgUrl
             });
           }
@@ -127,7 +159,7 @@ async function fetchViaShopeeApi() {
             shopee_url: shopeeUrl,
             name: title,
             variation_name: '',
-            price: parsePrice(prod.price_detail?.selling_price ?? prod.price),
+            price: extractApiPrice(prod),
             image_url: imgUrl
           });
         }
@@ -202,6 +234,28 @@ async function fetchViaShopeeApi() {
   return { shopId, productCount: rawProductsCount.count, items: collected, source: 'api' };
 }
 
+function findFullProductRow(linkEl, itemId) {
+  // Climb up until we reach the full row containing BOTH this product AND its ฿ price column (without swallowing other products!)
+  let cur = linkEl;
+  let best = linkEl.closest('tr, [class*="product-list-row"], [class*="table-row"], .product-list-item, [class*="product-item"]') || linkEl.parentElement;
+  for (let depth = 0; depth < 9 && cur && cur.parentElement; depth++) {
+    const parent = cur.parentElement;
+    if (parent.tagName === 'BODY' || parent.tagName === 'TABLE' || parent.tagName === 'TBODY') break;
+    const prodLinks = Array.from(parent.querySelectorAll('a[href*="/portal/product/"]'));
+    const uniqueIds = new Set(
+      prodLinks.map(el => (el.getAttribute('href') || '').match(/\/portal\/product\/(\d{6,15})/)?.[1]).filter(Boolean)
+    );
+    if (uniqueIds.size > 1) break;
+    best = parent;
+    if (/฿\s*[\d,]+/.test(parent.innerText || '')) {
+      // Found the row container that includes the price column!
+      return parent;
+    }
+    cur = parent;
+  }
+  return best;
+}
+
 function scrapeVisibleDom(shopIdFallback) {
   const items = [];
   const seenIds = new Set();
@@ -212,7 +266,7 @@ function scrapeVisibleDom(shopIdFallback) {
     const itemId = m[1];
     if (seenIds.has(itemId)) continue;
     seenIds.add(itemId);
-    const row = a.closest('tr, .product-list-item, [class*="product-item"], [class*="table-row"]') || a.parentElement?.parentElement;
+    const row = findFullProductRow(a, itemId);
     const txt = (row?.innerText || a.innerText || '').trim();
     const lines = txt.split('\n').map(x => x.trim()).filter(Boolean);
     const title = (a.innerText || lines[0] || `สินค้า Shopee #${itemId}`).trim();
@@ -221,7 +275,14 @@ function scrapeVisibleDom(shopIdFallback) {
     ));
     const fallbackSkuMatch = txt.match(/(?:SKU|รหัสสินค้า)\s*[:：]?\s*([A-Za-z0-9\-\_\+]+)/i);
     const skuList = allSkus.length > 0 ? allSkus : [fallbackSkuMatch ? fallbackSkuMatch[1].trim() : `SHOPEE-${itemId}`];
-    const priceMatches = (txt.match(/฿\s*([\d,]+(?:\.\d+)?)/g) || []).map(x => parseFloat(x.replace(/[฿,\s]/g, '')));
+    // Extract all ฿ prices cleanly (handles both single "฿1,601" and variation rows "฿1,490" / "฿2,025")
+    const rawPriceTokens = txt.match(/฿\s*[\d,]+(?:\.\d+)?/g) || [];
+    const priceList = rawPriceTokens.map(x => parseFloat(x.replace(/[฿,\s]/g, ''))).filter(n => Number.isFinite(n) && n > 0);
+    // If multiple SKUs exist, skip a leading range min/max pair if Shopee shows "฿min - ฿max" before per-variation prices
+    let effectivePrices = priceList;
+    if (skuList.length > 1 && /฿\s*[\d,]+\s*[-–~]\s*฿\s*[\d,]+/.test(txt) && priceList.length >= skuList.length + 2) {
+      effectivePrices = priceList.slice(2);
+    }
     const imgEl = row?.querySelector('img');
     const cleanDomImg = (imgEl?.src && imgEl.src.startsWith('http')) ? imgEl.src : '';
     const url = shopIdFallback
@@ -236,7 +297,7 @@ function scrapeVisibleDom(shopIdFallback) {
         shopee_url: url,
         name: title,
         variation_name: '',
-        price: priceMatches[idx] || priceMatches[0] || 0,
+        price: effectivePrices[idx] || effectivePrices[0] || 0,
         image_url: cleanDomImg
       });
     });
