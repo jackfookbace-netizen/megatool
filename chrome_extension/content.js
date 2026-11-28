@@ -329,10 +329,11 @@ function findVariationSubRow(skuNode, cardRoot) {
 }
 
 async function expandAllHiddenSkus() {
-  // Auto-click Shopee's "ดู SKU อื่น (X SKU)" / "View More" buttons so collapsed variations appear in DOM
-  const btns = Array.from(document.querySelectorAll('button, a, div, span')).filter(el => {
+  // ONLY click non-link "ดู SKU อื่น (X SKU)" toggle buttons — NEVER click <a> links!
+  const btns = Array.from(document.querySelectorAll('button, div, span')).filter(el => {
+    if (el.closest('a')) return false;
     const t = (el.innerText || '').trim();
-    return el.children.length <= 2 && (/^ดู\s*SKU\s*อื่น/i.test(t) || /^View\s*More/i.test(t) || /^แสดงเพิ่ม/i.test(t));
+    return el.children.length <= 2 && /^ดู\s*SKU\s*อื่น\s*\(\d+/i.test(t);
   });
   if (btns.length === 0) return;
   for (const b of btns) {
