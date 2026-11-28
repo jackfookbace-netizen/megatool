@@ -2891,7 +2891,7 @@
                         <button type="button" x-show="selectedItems.length > 0"
                                 @click="batchAutoSpecCart()"
                                 :disabled="batchGeneratingAutoSpec"
-                                :class="batchAutoSpecDoneMsg ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-500 hover:to-rose-500'"
+                                :class="batchAutoSpecDoneMsg ? (batchAutoSpecDoneMsg.startsWith('❌') ? 'bg-rose-600 hover:bg-rose-500' : (batchAutoSpecDoneMsg.startsWith('⚠️') ? 'bg-amber-600 hover:bg-amber-500' : 'bg-emerald-600 hover:bg-emerald-500')) : 'bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-500 hover:to-rose-500'"
                                 class="px-3 py-1.5 rounded-xl text-white text-xs font-bold shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer disabled:opacity-70"
                                 title="สร้างและซิงค์รูปปก Auto-Spec (Ultra-HD 2400x2400px) ให้สินค้าทุกตัวในตะกร้าและเก็บเข้าช่องรูปปกที่แต่งแล้วของแต่ละชิ้นอัตโนมัติ">
                             <span x-show="!batchGeneratingAutoSpec && !batchAutoSpecDoneMsg">⚡ แต่งปก Auto-Spec ทั้งตะกร้า (1-Click)</span>
@@ -5034,13 +5034,14 @@ toggleListedSort(field) {
                     const chunkSize = 1;
                     let processedTotal = 0;
                     let failedChunks = 0;
+                    let lastErrStatus = '';
 
                     try {
                         for (let i = 0; i < total; i += chunkSize) {
                             const chunkSkus = allSkus.slice(i, i + chunkSize);
                             this.batchAutoSpecProgress = `กำลังแต่งปก Ultra-HD (${Math.min(i + chunkSize, total)} / ${total})...`;
                             let res = null;
-                            for (let attempt = 0; attempt < 2; attempt++) {
+                            for (let attempt = 0; attempt < 3; attempt++) {
                                 try {
                                     res = await fetch('/api/cart/batch-auto-spec', {
                                         method: 'POST',
@@ -5054,8 +5055,13 @@ toggleListedSort(field) {
                                         })
                                     });
                                     if (res && res.ok) break;
+                                    lastErrStatus = res ? `HTTP ${res.status}` : 'NO_RES';
                                 } catch (netErr) {
+                                    lastErrStatus = 'NET_ERR';
                                     console.warn('Batch chunk retry:', chunkSkus, netErr);
+                                }
+                                if (attempt < 2) {
+                                    await new Promise(r => setTimeout(r, 2000));
                                 }
                             }
                             if (res && res.ok) {
@@ -5077,6 +5083,9 @@ toggleListedSort(field) {
                                                 cdn_url: up.cdn_url || null,
                                                 selected_image: cov,
                                                 image: cov,
+                                                all_images: up.all_images || cur.all_images,
+                                                images: up.images || cur.images,
+                                                selected_images: up.selected_images || cur.selected_images,
                                                 use_template: true,
                                                 template_type: 'auto_spec'
                                             };
@@ -5101,16 +5110,18 @@ toggleListedSort(field) {
                                 }
                             } else {
                                 failedChunks += 1;
-                                console.error('Batch Auto-Spec chunk HTTP error:', res.status, chunkSkus);
+                                console.error('Batch Auto-Spec chunk HTTP error:', res ? res.status : 'NET_ERR', chunkSkus);
                             }
                         }
-                        this.saveCartToStorage();
+                        if (processedTotal > 0) {
+                            await this.saveCartToStorage(true);
+                        }
                         if (failedChunks === 0 && processedTotal > 0) {
                             this.batchAutoSpecDoneMsg = `✅ แต่งปกและบันทึกครบ ${processedTotal} รายการแล้ว!`;
                         } else if (processedTotal > 0) {
                             this.batchAutoSpecDoneMsg = `⚠️ แต่งปกสำเร็จ ${processedTotal}/${total} รายการ (ลองกดซ้ำสำหรับรายการที่เหลือ)`;
                         } else {
-                            this.batchAutoSpecDoneMsg = `❌ แต่งปกไม่สำเร็จ กรุณารีเฟรชหน้าเว็บแล้วลองใหม่`;
+                            this.batchAutoSpecDoneMsg = `❌ แต่งปกไม่สำเร็จ${lastErrStatus ? ' (' + lastErrStatus + ')' : ''} กรุณารีเฟรชหน้าเว็บแล้วลองใหม่`;
                         }
                         setTimeout(() => { this.batchAutoSpecDoneMsg = ''; }, 6000);
                         this.$nextTick(() => lucide.createIcons());
