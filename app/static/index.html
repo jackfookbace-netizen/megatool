@@ -4371,105 +4371,20 @@
 
                 async fetchListed() {
                     try {
-                        // One-time cache migration: wipe stale non-SEO raw title caches so recommended SEO titles appear first
-                        const SYNC_VERSION = 'v5_seo_recommended_guide_20261113';
+                        // One-time cache migration: clear stale localStorage listed backups so server / Chrome Extension is single source of truth
+                        const SYNC_VERSION = 'v6_clean_server_source_20261128';
                         if (localStorage.getItem('megatool_sync_version') !== SYNC_VERSION) {
                             localStorage.removeItem('megatool_listed_products_backup_shop_1');
                             localStorage.removeItem('megatool_listed_products_backup_shop_2');
-                            localStorage.removeItem('megatool_custom_shopee_titles');
                             localStorage.setItem('megatool_sync_version', SYNC_VERSION);
                         }
                         await this.syncCustomTitlesWithCloud();
                         const res = await fetch(`/api/listed?shop_id=${this.activeShopId || 'shop_1'}`, { headers: this.getHeaders() });
                         if (res.ok) {
                             const data = await res.json();
-                            let serverItems = data.items || [];
+                            this.listedProducts = data.items || [];
 
-                            // Two-way LocalStorage sync: Protect against Render container restarts & redeploys
-                            let localBackup = {};
-                            try {
-                                localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`) || '{}');
-                            } catch (e) {}
-
-                            const serverMap = new Map(serverItems.map(i => [i.sku, i]));
-                            let needsRefresh = false;
-
-                            for (const [sku, localItem] of Object.entries(localBackup)) {
-                                if (!localItem || !localItem.sku) continue;
-                                const serverItem = serverMap.get(sku);
-
-                                if (!serverItem) {
-                                    // 1. Item completely missing on server -> Re-sync to server
-                                    if (this.currentUser && localItem.shopee_url) {
-                                        try {
-                                            await fetch('/api/listed', {
-                                                method: 'POST',
-                                                headers: {
-                                                    'Content-Type': 'application/json',
-                                                    ...this.getHeaders()
-                                                },
-                                                body: JSON.stringify(localItem)
-                                            });
-                                            needsRefresh = true;
-                                        } catch (err) {
-                                            console.error('Auto-sync item error:', err);
-                                        }
-                                    }
-                                } else {
-                                    // 2. Both exist: Check if local has real URL vs server dummy placeholder
-                                    const isLocalRealUrl = localItem.shopee_url && localItem.shopee_url.length > 22 && localItem.shopee_url !== 'https://shopee.co.th' && localItem.shopee_url !== 'https://shopee.co.th/';
-                                    const isServerDummy = !serverItem.shopee_url || serverItem.shopee_url === 'https://shopee.co.th' || serverItem.shopee_url === 'https://shopee.co.th/';
-
-                                    const localTime = new Date(localItem.updated_at || 0).getTime() || 0;
-                                    const serverTime = new Date(serverItem.updated_at || 0).getTime() || 0;
-
-                                    // If local has real product URL and server only has dummy root domain, OR local edit is newer
-                                    const localHasNewerChanges = (localTime > serverTime) || (isLocalRealUrl && isServerDummy);
-
-                                    if (localHasNewerChanges) {
-                                        let itemChanged = false;
-                                        if (isLocalRealUrl && serverItem.shopee_url !== localItem.shopee_url) {
-                                            serverItem.shopee_url = localItem.shopee_url;
-                                            itemChanged = true;
-                                        }
-                                        if (localItem.price && localItem.price !== serverItem.price) {
-                                            serverItem.price = localItem.price;
-                                            itemChanged = true;
-                                        }
-                                        if (localItem.variation_name !== undefined && localItem.variation_name !== serverItem.variation_name) {
-                                            serverItem.variation_name = localItem.variation_name;
-                                            itemChanged = true;
-                                        }
-
-                                        if (itemChanged && this.currentUser) {
-                                            try {
-                                                await fetch('/api/listed', {
-                                                    method: 'POST',
-                                                    headers: {
-                                                        'Content-Type': 'application/json',
-                                                        ...this.getHeaders()
-                                                    },
-                                                    body: JSON.stringify(serverItem)
-                                                });
-                                            } catch (err) {
-                                                console.error('Auto-sync repaired item to server error:', err);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (needsRefresh) {
-                                const refreshRes = await fetch(`/api/listed?shop_id=${this.activeShopId || 'shop_1'}`, { headers: this.getHeaders() });
-                                if (refreshRes.ok) {
-                                    const refreshedData = await refreshRes.json();
-                                    serverItems = refreshedData.items || serverItems;
-                                }
-                            }
-
-                            this.listedProducts = serverItems;
-
-                            // Update local backup with latest verified items
+                            // Keep local backup strictly mirroring server state (never resurrect deleted items)
                             const updatedBackup = {};
                             for (const item of this.listedProducts) {
                                 updatedBackup[item.sku] = { ...item };
