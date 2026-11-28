@@ -99,20 +99,16 @@
       </div>
     </div>
 
-    <!-- 3. Push to MEGATOOL Hub -->
+    <!-- 3. Push to MEGATOOL Hub (Safe Add / Update Only — Never Deletes Existing Listings) -->
     <div class="card">
       <div class="card-title"><span>3. แนบลิงก์ทั้งหมดเข้าเว็บ MEGATOOL Hub</span></div>
-      <label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;margin-bottom:8px;color:#991B1B;background:#FEF2F2;border:1px solid #FECACA;padding:7px 8px;border-radius:8px;">
-        <input id="replaceAllChk" type="checkbox" checked style="width:auto;margin:2px 0 0 0;" />
-        <span style="font-size:11px;line-height:1.35;"><b>ล้างรายการเก่าในร้านนี้ทั้งหมดก่อน</b> แล้วแทนที่ด้วยรายการจาก Shopee ล่าสุด (ตรงเป๊ะ 100%)</span>
-      </label>
+      <div style="font-size:10px;color:#065F46;background:#ECFDF5;border:1px solid #A7F3D0;padding:6px 8px;border-radius:8px;margin-bottom:8px;">
+        🛡️ <b>โหมดปลอดภัย (เพิ่ม/อัปเดตเท่านั้น):</b> ไม่ลบรายการเดิมในเว็บ หากต้องการลบสามารถจัดการเองในหน้าเว็บได้โดยตรง
+      </div>
       <div class="row">
         <button id="syncBtn" class="btn btn-dark" disabled>🚀 ส่งลิงก์ที่เลือกเข้าเว็บเรา</button>
       </div>
-      <div class="row" style="margin-top:6px;">
-        <button id="clearOnlyBtn" class="btn btn-soft" style="color:#B91C1C;border-color:#FECACA;">🗑️ ล้างรายการเก่าออกก่อน</button>
-        <button id="openWebBtn" class="btn btn-soft">🌐 เปิดเว็บเรา</button>
-      </div>
+      <button id="openWebBtn" class="btn btn-soft" style="margin-top:6px;">🌐 เปิดหน้าเว็บ MEGATOOL Hub</button>
     </div>
 
     <div id="statusBox" class="status info hidden"></div>

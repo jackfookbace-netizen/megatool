@@ -199,14 +199,8 @@ $('syncBtn').addEventListener('click', async () => {
   if (selected.length === 0) return;
 
   const shopId = $('shopSelect').value || state.selectedShopId || 'shop_1';
-  const replaceAll = Boolean($('replaceAllChk')?.checked);
   $('syncBtn').disabled = true;
-  showStatus(
-    replaceAll
-      ? `กำลังล้างรายการเก่าและแนบลิงก์ใหม่ ${selected.length} SKU เข้าร้าน ${shopId}...`
-      : `กำลังส่ง ${selected.length} SKU พร้อมลิงก์ Shopee เข้าร้าน ${shopId}...`,
-    'info'
-  );
+  showStatus(`กำลังเพิ่ม/อัปเดต ${selected.length} SKU พร้อมลิงก์ Shopee เข้าร้าน ${shopId}...`, 'info');
   try {
     const r = await fetch(`${state.serverUrl}/api/listed/bulk-attach`, {
       method: 'POST',
@@ -216,7 +210,7 @@ $('syncBtn').addEventListener('click', async () => {
       },
       body: JSON.stringify({
         shop_id: shopId,
-        replace_all: replaceAll,
+        replace_all: false,
         items: selected.map(it => ({
           sku: it.sku,
           shopee_url: it.shopee_url,
@@ -232,36 +226,11 @@ $('syncBtn').addEventListener('click', async () => {
     if (!r.ok || !j.success) {
       throw new Error(j.detail || 'เซิร์ฟเวอร์ตอบกลับผิดพลาด');
     }
-    const clearedTxt = replaceAll ? `ล้างของเก่า ${j.cleared_count || 0} รายการ + ` : '';
-    showStatus(`🎉 ${clearedTxt}แนบลิงก์ใหม่สำเร็จ ${j.saved_count} รายการ! กดรีเฟรชหน้าเว็บ MEGATOOL Hub เพื่อดูได้เลยครับ`, 'ok');
+    showStatus(`🎉 เพิ่ม/อัปเดตลิงก์สำเร็จ ${j.saved_count} รายการ! (ไม่ลบของเดิม) กดรีเฟรชหน้าเว็บ MEGATOOL Hub เพื่อดูได้เลยครับ`, 'ok');
   } catch (err) {
     showStatus('ส่งข้อมูลไม่สำเร็จ: ' + err.message, 'err');
   } finally {
     updateSyncButton();
-  }
-});
-
-$('clearOnlyBtn').addEventListener('click', async () => {
-  if (!state.token) {
-    showStatus('กรุณาเข้าสู่ระบบ MEGATOOL Hub ด้านบนก่อนครับ', 'err');
-    return;
-  }
-  const shopId = $('shopSelect').value || state.selectedShopId || 'shop_1';
-  if (!confirm(`ยืนยันล้างรายการ "ขายอยู่บน Shopee" ทั้งหมดของร้าน ${shopId} ออกก่อน?`)) return;
-  $('clearOnlyBtn').disabled = true;
-  showStatus(`กำลังล้างรายการเก่าของร้าน ${shopId}...`, 'info');
-  try {
-    const r = await fetch(`${state.serverUrl}/api/listed-all?shop_id=${encodeURIComponent(shopId)}`, {
-      method: 'DELETE',
-      headers: { 'Authorization': `Bearer ${state.token}` }
-    });
-    const j = await r.json();
-    if (!r.ok || !j.success) throw new Error(j.detail || 'ล้างรายการไม่สำเร็จ');
-    showStatus(`🗑️ ล้างรายการเก่าออกแล้ว ${j.removed_count} รายการ! ตอนนี้กดส่งลิงก์ใหม่เข้าเว็บได้เลยครับ`, 'ok');
-  } catch (err) {
-    showStatus('ล้างรายการไม่สำเร็จ: ' + err.message, 'err');
-  } finally {
-    $('clearOnlyBtn').disabled = false;
   }
 });
 
