@@ -219,6 +219,68 @@ def _get_bestsellers_all(final_query, exclude_spare_parts, in_stock_only):
         _BESTSELLER_CACHE_EXPIRY[cache_key] = now + 900
     return products
 
+_PRICE_CACHE = {}
+_PRICE_CACHE_EXPIRY = {}
+_PRICE_TTL_SECONDS = 3600  # 1 hour cache for verified KTW dealer prices
+
+
+def _backfill_missing_prices(products):
+    """When KTW /products/search omits price, backfill real dealer prices gently from /products/{sku}?fields=FULL with 1h price cache."""
+    now = time.time()
+    need_fetch = []
+    for p in (products or []):
+        sku = (p.get("sku") or "").strip()
+        if not sku:
+            continue
+        if p.get("cost_price") and float(p.get("cost_price") or 0) > 0:
+            continue
+        up = sku.upper()
+        if up in _PRICE_CACHE and now < _PRICE_CACHE_EXPIRY.get(up, 0):
+            c_val, w_val = _PRICE_CACHE[up]
+            p["cost_price"] = c_val
+            p["was_price"] = w_val
+            continue
+        need_fetch.append(p)
+
+    if not need_fetch:
+        return products
+
+    get_token()
+    # Probe 1 item first: if KTW's SAP ERP pricing server is currently returning price=None, skip remaining probes to keep catalog fast
+    first_d = get_product_detail(need_fetch[0]["sku"])
+    first_pr = (first_d or {}).get("price")
+    if not (isinstance(first_pr, dict) and first_pr.get("value") and float(first_pr.get("value") or 0) > 0):
+        return products
+
+    val0 = float(first_pr["value"])
+    was0 = float(first_pr.get("wasPrice") or val0)
+    need_fetch[0]["cost_price"] = val0
+    need_fetch[0]["was_price"] = was0
+    _PRICE_CACHE[need_fetch[0]["sku"].upper()] = (val0, was0)
+    _PRICE_CACHE_EXPIRY[need_fetch[0]["sku"].upper()] = time.time() + _PRICE_TTL_SECONDS
+
+    rest = need_fetch[1:]
+    if not rest:
+        return products
+
+    def _fetch_one(prod_item):
+        sku = prod_item["sku"]
+        d = get_product_detail(sku)
+        pr = (d or {}).get("price")
+        if isinstance(pr, dict) and pr.get("value"):
+            val = float(pr.get("value") or 0)
+            if val > 0:
+                was = float(pr.get("wasPrice") or val)
+                prod_item["cost_price"] = val
+                prod_item["was_price"] = was
+                _PRICE_CACHE[sku.upper()] = (val, was)
+                _PRICE_CACHE_EXPIRY[sku.upper()] = time.time() + _PRICE_TTL_SECONDS
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        list(ex.map(_fetch_one, rest))
+    return products
+
+
 def search_products(query="*", brand=None, in_stock_only=False, exclude_spare_parts=True, bestseller_only=False, page=0, page_size=20, exclude_listed_skus=None):
     headers = get_headers()
     
@@ -244,11 +306,13 @@ def search_products(query="*", brand=None, in_stock_only=False, exclude_spare_pa
         total_count = len(all_bestsellers)
         start_idx = page * page_size
         end_idx = start_idx + page_size
+        page_items = [dict(p) for p in all_bestsellers[start_idx:end_idx]]
+        _backfill_missing_prices(page_items)
         return {
             "total": total_count,
             "page": page,
             "page_size": page_size,
-            "products": all_bestsellers[start_idx:end_idx]
+            "products": page_items
         }
     elif base_q:
         final_query = f"{base_q}:name-asc"
@@ -343,6 +407,7 @@ def search_products(query="*", brand=None, in_stock_only=False, exclude_spare_pa
             if (in_stock_only or exclude_spare_parts) and page == 0 and len(products) == 0:
                 total_count = 0
                 
+            _backfill_missing_prices(products)
             return {
                 "total": total_count,
                 "page": page,
@@ -530,9 +595,16 @@ def get_product_detail(sku, is_subfetch=False, force_refresh=False):
                     except Exception as e_merge:
                         print("Error merging Z053-0075 images into Z053-0073:", e_merge)
 
+            has_valid_price = isinstance(data.get("price"), dict) and float(data["price"].get("value") or 0) > 0
+            if has_valid_price:
+                pv = float(data["price"]["value"])
+                pw = float(data["price"].get("wasPrice") or pv)
+                _PRICE_CACHE[sku.upper()] = (pv, pw)
+                _PRICE_CACHE_EXPIRY[sku.upper()] = time.time() + _PRICE_TTL_SECONDS
             with _DETAIL_CACHE_LOCK:
                 _DETAIL_CACHE[cache_key] = data
-                _DETAIL_CACHE_EXPIRY[cache_key] = time.time() + _DETAIL_TTL_SECONDS
+                # Short TTL (15s) if KTW temporarily omitted price so next load retries cleanly
+                _DETAIL_CACHE_EXPIRY[cache_key] = time.time() + (_DETAIL_TTL_SECONDS if has_valid_price else 15)
             return data
     except Exception as e:
         print(f"Error fetching detail {sku}:", e)
