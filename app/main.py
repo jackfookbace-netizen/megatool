@@ -1527,12 +1527,8 @@ def api_export(req: ExportRequest, request: Request, authorization: Optional[str
                 include_comparison=req.include_comparison if req.include_comparison is not None else True,
                 progress_callback=progress
             )
-            export_tasks[task_id]["status"] = "completed"
-            export_tasks[task_id]["current"] = len(items_data)
-            export_tasks[task_id]["total"] = len(items_data)
-            export_tasks[task_id]["percent"] = 100
             exp_fname = os.path.basename(file_url)
-            # Backup latest ~120KB Excel into Neon PostgreSQL so Download still works even after a Render restart
+            # Backup latest ~120KB Excel into Neon PostgreSQL BEFORE marking status="completed"
             try:
                 import base64
                 exp_local = os.path.join("app/static", exp_fname)
@@ -1545,8 +1541,13 @@ def api_export(req: ExportRequest, request: Request, authorization: Optional[str
                         })
             except Exception as be:
                 print("Backup last_shopee_export warning:", be)
+            # CRITICAL: Set download_url & 100% BEFORE setting status="completed" so polling never sees completed+null!
             export_tasks[task_id]["download_url"] = f"/api/download-export/{exp_fname}"
+            export_tasks[task_id]["current"] = len(items_data)
+            export_tasks[task_id]["total"] = len(items_data)
+            export_tasks[task_id]["percent"] = 100
             export_tasks[task_id]["sku"] = ""
+            export_tasks[task_id]["status"] = "completed"
         except Exception as e:
             print(f"Export task {task_id} failed:", e)
             export_tasks[task_id]["status"] = "error"
@@ -1561,6 +1562,35 @@ def api_export_progress(task_id: str):
     if not task:
         raise HTTPException(status_code=404, detail="Export task not found")
     return task
+
+@app.get("/api/download-export/latest")
+def api_download_latest_export():
+    """Downloads the most recently generated Shopee Excel directly from Neon-backed last_shopee_export.json."""
+    try:
+        import base64
+        backup_p = os.path.join("app/data", "last_shopee_export.json")
+        if os.path.exists(backup_p):
+            with open(backup_p, "r", encoding="utf-8") as bf:
+                bdata = json.load(bf)
+            if isinstance(bdata, dict) and bdata.get("filename") and bdata.get("b64"):
+                safe_name = os.path.basename(bdata["filename"])
+                local_path = os.path.join("app/static", safe_name)
+                if not os.path.exists(local_path):
+                    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+                    with open(local_path, "wb") as out_f:
+                        out_f.write(base64.b64decode(bdata["b64"]))
+                return FileResponse(
+                    local_path,
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    filename=safe_name,
+                    headers={
+                        "Content-Disposition": f'attachment; filename="{safe_name}"',
+                        "Cache-Control": "no-store"
+                    }
+                )
+    except Exception as e:
+        print("Download latest export failed:", e)
+    raise HTTPException(status_code=404, detail="ยังไม่พบไฟล์ Excel ล่าสุด กรุณากดสร้างไฟล์ใหม่ครับ")
 
 @app.get("/api/download-export/{filename}")
 def api_download_export(filename: str):

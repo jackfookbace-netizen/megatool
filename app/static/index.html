@@ -8263,7 +8263,7 @@ toggleListedSort(field) {
                                             this.exportProgress = pData;
                                             if (pData.status === 'completed') {
                                                 clearInterval(pollInterval);
-                                                this.downloadUrl = pData.download_url;
+                                                this.downloadUrl = pData.download_url || '/api/download-export/latest';
                                                 this.exporting = false;
                                                 this.$nextTick(() => lucide.createIcons());
                                                 this.downloadExportedExcel();
