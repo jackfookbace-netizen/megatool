@@ -1253,19 +1253,57 @@ def generate_cover(
 import threading
 
 CDN_CACHE_PATH = "app/static/covers/cdn_cache.json"
+CDN_CACHE_DB_PATH = "app/data/cdn_cache.json"
 _CACHE_LOCK = threading.Lock()
 _MEM_CACHE = {}
+_CDN_DB_HYDRATED = False
 
 def _init_cdn_cache():
-    global _MEM_CACHE
-    if os.path.exists(CDN_CACHE_PATH):
-        try:
-            with open(CDN_CACHE_PATH, 'r', encoding='utf-8') as f:
-                _MEM_CACHE = json.load(f)
-        except Exception:
-            _MEM_CACHE = {}
+    global _MEM_CACHE, _CDN_DB_HYDRATED
+    merged = {}
+    for p in (CDN_CACHE_DB_PATH, CDN_CACHE_PATH):
+        if os.path.exists(p):
+            try:
+                with open(p, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                    if isinstance(d, dict):
+                        merged.update(d)
+                if p == CDN_CACHE_DB_PATH:
+                    _CDN_DB_HYDRATED = True
+            except Exception:
+                pass
+    _MEM_CACHE = merged
 
 _init_cdn_cache()
+
+def _ensure_cdn_db_hydrated():
+    global _CDN_DB_HYDRATED
+    if _CDN_DB_HYDRATED:
+        return
+    if os.path.exists(CDN_CACHE_DB_PATH):
+        try:
+            with open(CDN_CACHE_DB_PATH, 'r', encoding='utf-8') as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                with _CACHE_LOCK:
+                    for k, v in d.items():
+                        if k not in _MEM_CACHE and v:
+                            _MEM_CACHE[k] = v
+            _CDN_DB_HYDRATED = True
+        except Exception:
+            pass
+
+def flush_cdn_cache_to_db():
+    """Persists the CDN URL cache to Neon PostgreSQL (via storage_service) so re-exports stay instant across restarts."""
+    try:
+        from app.storage_service import save_json_store
+        with _CACHE_LOCK:
+            if not _MEM_CACHE:
+                return
+            snapshot = dict(_MEM_CACHE)
+        save_json_store("cdn_cache.json", snapshot)
+    except Exception as e:
+        print("Error flushing cdn_cache to DB:", e)
 
 def _save_cdn_cache_threadsafe(key, url):
     global _MEM_CACHE
@@ -1282,11 +1320,14 @@ def upload_to_cdn(image_path, max_retries=2, force=False):
     """
     Uploads image to Freeimage.host (Cloudflare-backed iili.io CDN)
     with thread-safe persistent caching and automatic retries.
-    Shopee's crawler requires global Cloudflare-backed URLs with Access-Control-Allow-Origin: *.
+    Shopee's crawler requires global Cloudflare-backed URLs with Access-Control-Allow-Origin: *
+    and max 2.0 MB per image.
     """
     if not os.path.exists(image_path):
         print(f"upload_to_cdn: File not found: {image_path}")
         return None
+
+    _ensure_cdn_db_hydrated()
 
     # Check in-memory cache first (instant 0.0001s)
     cache_key = os.path.basename(image_path)
@@ -1301,25 +1342,48 @@ def upload_to_cdn(image_path, max_retries=2, force=False):
     url = 'https://freeimage.host/api/1/upload'
     api_key = '6d207e02198a847aa98d0a2a901485a5'
 
-    
+    # Ensure uploaded JPEG stays comfortably under Shopee's 2.0 MB hard limit & uploads fast
+    upload_bytes = None
+    try:
+        if os.path.getsize(image_path) > 1_800_000:
+            with Image.open(image_path) as im_opt:
+                buf = io.BytesIO()
+                im_opt.convert('RGB').save(buf, format='JPEG', quality=88, optimize=True)
+                upload_bytes = buf.getvalue()
+    except Exception:
+        upload_bytes = None
+
     for attempt in range(max_retries):
         try:
-            with open(image_path, 'rb') as f:
+            if upload_bytes is not None:
+                files_payload = {'source': (cache_key, io.BytesIO(upload_bytes), 'image/jpeg')}
                 r = _IMG_HTTP_SESSION.post(
                     url,
                     data={'key': api_key, 'action': 'upload', 'format': 'json'},
-                    files={'source': f},
-                    timeout=15
+                    files=files_payload,
+                    timeout=25
                 )
-                if r.status_code == 200:
-                    data = r.json()
-                    res_url = data.get('image', {}).get('url')
-                    if res_url and 'iili.io' in res_url:
-                        _save_cdn_cache_threadsafe(cache_key, res_url)
-                        return res_url
+            else:
+                with open(image_path, 'rb') as f:
+                    r = _IMG_HTTP_SESSION.post(
+                        url,
+                        data={'key': api_key, 'action': 'upload', 'format': 'json'},
+                        files={'source': f},
+                        timeout=25
+                    )
+            if r.status_code == 200:
+                data = r.json()
+                res_url = data.get('image', {}).get('url')
+                if res_url and 'iili.io' in res_url:
+                    _save_cdn_cache_threadsafe(cache_key, res_url)
+                    return res_url
+                else:
+                    print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
+            else:
+                print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
         except Exception as e:
             print(f"Freeimage upload attempt {attempt+1} failed:", e)
-        time.sleep(1)
+        time.sleep(1.5 * (attempt + 1))
 
     return None
 

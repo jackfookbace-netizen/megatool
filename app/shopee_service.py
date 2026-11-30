@@ -4,7 +4,10 @@ import io
 import re
 import json
 import xml.etree.ElementTree as ET
-from app.image_service import generate_cover, upload_to_cdn
+from app.image_service import generate_cover, upload_to_cdn, flush_cdn_cache_to_db
+
+# Keep official OOXML default namespace (<worksheet xmlns="..."> instead of <ns0:worksheet>)
+ET.register_namespace('', 'http://schemas.openxmlformats.org/spreadsheetml/2006/main')
 from app.ktw_service import get_product_detail, prefetch_product_details, clean_brand_name, detect_brand_from_sku, extract_product_images
 from app.seo_service import build_shopee_seo_title, detect_shopee_category, auto_clean_option_name, get_brand_warranty_info
 
@@ -278,6 +281,66 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
     s2_root = ET.fromstring(s2_bytes)
     sheet_data = s2_root.find('main:sheetData', ns)
 
+    # Dynamically detect template columns & shipping channels from Row 1 of sheet2.xml
+    # (Supports both 39-col A..AM and 41-col A..AO with SPX Pickup/Locker channels AL/AM, plus any future Shopee channels!)
+    ss_list = []
+    for si in ss_root.findall('main:si', ns):
+        ss_list.append(''.join((t_el.text or '') for t_el in si.findall('.//main:t', ns)))
+
+    total_cols = 41
+    last_col_letter = 'AO'
+    shipping_channel_cols = []
+    row1_el = None
+    for r_el in sheet_data.findall('main:row', ns):
+        if r_el.attrib.get('r') == '1':
+            row1_el = r_el
+            break
+    if row1_el is not None:
+        max_c_idx = 0
+        max_c_let = 'AO'
+        for c_el in row1_el.findall('main:c', ns):
+            ref = c_el.attrib.get('r', '')
+            col_let = ''.join(ch for ch in ref if ch.isalpha())
+            if not col_let:
+                continue
+            c_idx = col_to_idx(col_let)
+            if c_idx > max_c_idx:
+                max_c_idx = c_idx
+                max_c_let = col_let
+            val = ''
+            v_el = c_el.find('main:v', ns)
+            if c_el.attrib.get('t') == 's' and v_el is not None and v_el.text is not None:
+                s_i = int(v_el.text)
+                if 0 <= s_i < len(ss_list):
+                    val = ss_list[s_i]
+            elif v_el is not None and v_el.text is not None:
+                val = v_el.text
+            if val.startswith('channel_id.'):
+                shipping_channel_cols.append((col_let, val))
+        if max_c_idx > 0:
+            total_cols = max_c_idx
+            last_col_letter = max_c_let
+
+    if not shipping_channel_cols:
+        shipping_channel_cols = [
+            ('AI', 'channel_id.7000|0|0'),
+            ('AJ', 'channel_id.7001|0|0'),
+            ('AK', 'channel_id.7002|0|0'),
+            ('AL', 'channel_id.70036|0|0'),
+            ('AM', 'channel_id.70074|0|0'),
+        ]
+
+    def apply_shipping_channels(cells_dict):
+        has_enabled = False
+        for col_let, hdr_key in shipping_channel_cols:
+            if hdr_key.startswith('channel_id.7000|') or hdr_key == 'channel_id.7000':
+                cells_dict[col_let] = ('s', "เปิด")
+                has_enabled = True
+            else:
+                cells_dict[col_let] = ('s', "ปิด")
+        if not has_enabled and shipping_channel_cols:
+            cells_dict[shipping_channel_cols[0][0]] = ('s', "เปิด")
+
     start_row = 7
 
     def process_item_data(item_info):
@@ -454,7 +517,7 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
 
         cat_id = detect_shopee_category(raw_name, brand)
 
-        row_elem = ET.Element('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}row', {'r': str(r_num), 'spans': '1:39'})
+        row_elem = ET.Element('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}row', {'r': str(r_num), 'spans': f'1:{total_cols}'})
         cells = {}
         cells['A'] = ('n', cat_id)
         cells['B'] = ('s', shopee_title)
@@ -473,9 +536,7 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
         cells['AF'] = ('n', int(p_data['length_cm']))
         cells['AG'] = ('n', int(p_data['width_cm']))
         cells['AH'] = ('n', int(p_data['height_cm']))
-        cells['AI'] = ('s', "เปิด")
-        cells['AJ'] = ('s', "ปิด")
-        cells['AK'] = ('s', "ปิด")
+        apply_shipping_channels(cells)
 
         append_sorted_cells(row_elem, cells, r_num)
         sheet_data.append(row_elem)
@@ -577,7 +638,7 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
 
         r_num = start_r_num
         for idx, p_item in enumerate(processed_items):
-            row_elem = ET.Element('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}row', {'r': str(r_num), 'spans': '1:39'})
+            row_elem = ET.Element('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}row', {'r': str(r_num), 'spans': f'1:{total_cols}'})
             cells = {}
             cells['A'] = ('n', group_cat_id)
             cells['B'] = ('s', final_parent_title)
@@ -606,9 +667,7 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
             cells['AF'] = ('n', int(p_item['length_cm']))
             cells['AG'] = ('n', int(p_item['width_cm']))
             cells['AH'] = ('n', int(p_item['height_cm']))
-            cells['AI'] = ('s', "เปิด")
-            cells['AJ'] = ('s', "ปิด")
-            cells['AK'] = ('s', "ปิด")
+            apply_shipping_channels(cells)
 
             append_sorted_cells(row_elem, cells, r_num)
             sheet_data.append(row_elem)
@@ -728,6 +787,12 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
                 )
                 var_group_counter += 1
 
+    # Persist any newly uploaded CDN URLs to Neon PostgreSQL so re-exports stay instant & permanent
+    try:
+        flush_cdn_cache_to_db()
+    except Exception as e_cdn:
+        print("CDN cache DB flush warning:", e_cdn)
+
     # Update sharedStrings counts
     total_ss = current_si_count + len(new_strings)
     ss_root.attrib['count'] = str(total_ss)
@@ -738,7 +803,7 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
     last_row = max(start_row, current_row_num - 1)
     dim = s2_root.find('main:dimension', ns)
     if dim is not None:
-        dim.attrib['ref'] = f'A1:AM{last_row}'
+        dim.attrib['ref'] = f'A1:{last_col_letter}{last_row}'
     new_s2_xml = ET.tostring(s2_root, encoding='utf-8', xml_declaration=True)
 
 
