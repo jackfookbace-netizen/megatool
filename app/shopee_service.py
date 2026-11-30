@@ -180,9 +180,7 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
     if cached_cdn:
         return (img_idx, cached_cdn)
 
-    # Gallery angles (#2-#9) render at crisp 1200x1200 (4x faster render, 4x less RAM, ~220KB vs 1.6MB upload).
-    # Cover #1 (img_idx == 0) keeps full 2400x2400 Ultra-HD.
-    angle_hd_scale = 1 if img_idx > 0 else 2
+    # Keep full 2400x2400 Ultra-HD quality on ALL images (#1-#9)
     try:
         if not (os.path.exists(local_img_path) and os.path.getsize(local_img_path) > 5000):
             generate_cover(
@@ -199,7 +197,7 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
                 custom_spec_cards=c_cards,
                 custom_trust_s1=c_s1,
                 custom_trust_s2=c_s2,
-                hd_scale=angle_hd_scale
+                hd_scale=2
             )
         # Tier 1: Cloudflare CDN (Freeimage / iili.io) with fast batch circuit breaker
         uploaded_cdn = upload_to_cdn(local_img_path, max_retries=1, fast_fail=True)
@@ -425,8 +423,8 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
             return use_template
 
         cdn_results = {}
-        # 4 workers safe on Render 512MB RAM since gallery angles (#2-#9) render at crisp 1200x1200 (4x less RAM)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+        # Keep max_workers=2 on Render 512MB RAM so full 2400x2400 Ultra-HD never triggers OOM
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             future_to_idx = {
                 executor.submit(
                     _process_single_image, 
