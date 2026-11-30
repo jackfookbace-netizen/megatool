@@ -796,14 +796,30 @@ def generate_auto_spec_cover(
             b_img = Image.open(brand_logo_p).convert('RGBA')
             alpha_b = b_img.split()[-1]
             b_bbox = alpha_b.getbbox()
+            # If logo has an opaque white margin (alpha fills entire canvas, e.g. TRANE.png), crop outer white padding
+            if b_bbox == (0, 0, b_img.width, b_img.height):
+                bg_w = Image.new('RGB', b_img.size, (255, 255, 255))
+                bg_w.paste(b_img, mask=alpha_b)
+                diff_w = ImageChops.difference(bg_w, Image.new('RGB', b_img.size, (255, 255, 255))).convert('L')
+                vis_bb = diff_w.point(lambda p: 255 if p > 12 else 0).getbbox()
+                if vis_bb:
+                    b_bbox = vis_bb
             if b_bbox:
                 b_img = b_img.crop(b_bbox)
             bw, bh = b_img.size
             ratio = bw / max(bh, 1)
 
             max_box_w = 264 * HD_S
-            max_box_h = (76 if ratio >= 1.6 else 82) * HD_S
-            target_area = (15500 if ratio >= 1.6 else 11800) * (HD_S * HD_S)
+            if ratio >= 1.6:
+                max_box_h = 76 * HD_S
+                target_area = 15500 * (HD_S * HD_S)
+            elif ratio >= 1.15:
+                max_box_h = 84 * HD_S
+                target_area = 12800 * (HD_S * HD_S)
+            else:
+                # Tall/square badges (e.g. TRANE, EBARA): allow taller box so badge text stays clearly legible
+                max_box_h = 98 * HD_S
+                target_area = 14000 * (HD_S * HD_S)
             scale_area = math.sqrt(target_area / (bw * bh))
             b_scale = min(scale_area, max_box_w / bw, max_box_h / bh)
 
@@ -814,7 +830,7 @@ def generate_auto_spec_cover(
             tgt_bh = max(1, int(bh * b_scale))
             brand_logo = b_img.resize((tgt_bw, tgt_bh), Image.Resampling.LANCZOS)
 
-            logo_y = 32 * HD_S + (74 * HD_S - tgt_bh) // 2
+            logo_y = max(28 * HD_S, 32 * HD_S + (74 * HD_S - tgt_bh) // 2)
             canvas.paste(brand_logo, (44 * HD_S, logo_y), brand_logo)
         except Exception as e:
             print(f"Error placing brand logo: {e}")
