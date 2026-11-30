@@ -1014,7 +1014,8 @@ def generate_cover(
     custom_spec_cards=None,
     custom_trust_s1=None,
     custom_trust_s2=None,
-    return_image=False
+    return_image=False,
+    hd_scale=2
 ):
     if template_type == "auto_spec":
         return generate_auto_spec_cover(
@@ -1037,7 +1038,7 @@ def generate_cover(
     if not return_image and not overwrite and output_path and os.path.exists(output_path) and os.path.getsize(output_path) > 1000:
         return output_path
 
-    HD_S = 2
+    HD_S = 1 if hd_scale == 1 else 2
     RED = (239, 28, 37, 255) # #EF1C25 (MEGATOOL Red)
     TOOL_NAVY = (15, 62, 104, 255) # #0F3E68 (BigPower Tools Navy)
     POWER_ORANGE = (245, 130, 32, 255) # #F58220 (Tool City Orange)
@@ -1058,7 +1059,7 @@ def generate_cover(
     if raw_img_path_or_url:
         if raw_img_path_or_url.startswith('http'):
             try:
-                r = requests.get(raw_img_path_or_url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+                r = _IMG_HTTP_SESSION.get(raw_img_path_or_url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
                 if r.status_code == 200 and len(r.content) > 100:
                     raw_img = Image.open(io.BytesIO(r.content)).convert('RGBA')
             except Exception:
@@ -1247,7 +1248,7 @@ def generate_cover(
 
     # 7. Save atomically
     final_img = canvas.convert('RGB')
-    _save_jpeg_atomic(final_img, output_path, quality=95)
+    _save_jpeg_atomic(final_img, output_path, quality=92 if HD_S == 1 else 95)
     return output_path
 
 import threading
@@ -1257,6 +1258,8 @@ CDN_CACHE_DB_PATH = "app/data/cdn_cache.json"
 _CACHE_LOCK = threading.Lock()
 _MEM_CACHE = {}
 _CDN_DB_HYDRATED = False
+_CDN_FAIL_STREAK = 0
+_CDN_COOLDOWN_UNTIL = 0.0
 
 def _init_cdn_cache():
     global _MEM_CACHE, _CDN_DB_HYDRATED
@@ -1316,13 +1319,27 @@ def _save_cdn_cache_threadsafe(key, url):
         except Exception as e:
             print("Error saving cdn cache:", e)
 
-def upload_to_cdn(image_path, max_retries=2, force=False):
+def get_cached_cdn_url(filename: str):
+    """Returns cached Cloudflare iili.io URL for a cover filename without touching disk or Pillow."""
+    if not filename:
+        return None
+    _ensure_cdn_db_hydrated()
+    cache_key = os.path.basename(str(filename))
+    with _CACHE_LOCK:
+        cached_url = _MEM_CACHE.get(cache_key)
+        if cached_url and 'iili.io' in cached_url and not cached_url.startswith('https://iili.io/njU'):
+            return cached_url
+    return None
+
+def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False):
     """
     Uploads image to Freeimage.host (Cloudflare-backed iili.io CDN)
-    with thread-safe persistent caching and automatic retries.
+    with thread-safe persistent caching, automatic retries, and batch circuit breaker.
     Shopee's crawler requires global Cloudflare-backed URLs with Access-Control-Allow-Origin: *
     and max 2.0 MB per image.
     """
+    global _CDN_FAIL_STREAK, _CDN_COOLDOWN_UNTIL
+
     if not os.path.exists(image_path):
         print(f"upload_to_cdn: File not found: {image_path}")
         return None
@@ -1339,8 +1356,13 @@ def upload_to_cdn(image_path, max_retries=2, force=False):
                 if not cached_url.startswith('https://iili.io/njU'):
                     return cached_url
 
+    # Batch circuit breaker: if Freeimage.host is rate-limiting/down, avoid stalling 140 images x 25s
+    if fast_fail and time.time() < _CDN_COOLDOWN_UNTIL:
+        return None
+
     url = 'https://freeimage.host/api/1/upload'
     api_key = '6d207e02198a847aa98d0a2a901485a5'
+    req_timeout = 12 if fast_fail else 25
 
     # Ensure uploaded JPEG stays comfortably under Shopee's 2.0 MB hard limit & uploads fast
     upload_bytes = None
@@ -1361,7 +1383,7 @@ def upload_to_cdn(image_path, max_retries=2, force=False):
                     url,
                     data={'key': api_key, 'action': 'upload', 'format': 'json'},
                     files=files_payload,
-                    timeout=25
+                    timeout=req_timeout
                 )
             else:
                 with open(image_path, 'rb') as f:
@@ -1369,12 +1391,14 @@ def upload_to_cdn(image_path, max_retries=2, force=False):
                         url,
                         data={'key': api_key, 'action': 'upload', 'format': 'json'},
                         files={'source': f},
-                        timeout=25
+                        timeout=req_timeout
                     )
             if r.status_code == 200:
                 data = r.json()
                 res_url = data.get('image', {}).get('url')
                 if res_url and 'iili.io' in res_url:
+                    _CDN_FAIL_STREAK = 0
+                    _CDN_COOLDOWN_UNTIL = 0.0
                     _save_cdn_cache_threadsafe(cache_key, res_url)
                     return res_url
                 else:
@@ -1383,7 +1407,15 @@ def upload_to_cdn(image_path, max_retries=2, force=False):
                 print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
         except Exception as e:
             print(f"Freeimage upload attempt {attempt+1} failed:", e)
-        time.sleep(1.5 * (attempt + 1))
+        if attempt + 1 < max_retries:
+            time.sleep(1.2 * (attempt + 1))
+
+    if fast_fail:
+        with _CACHE_LOCK:
+            _CDN_FAIL_STREAK += 1
+            if _CDN_FAIL_STREAK >= 4:
+                _CDN_COOLDOWN_UNTIL = time.time() + 45.0
+                print("[upload_to_cdn] Freeimage failed 4x in a row -> pausing CDN upload 45s (using Render fallback)")
 
     return None
 

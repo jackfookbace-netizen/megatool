@@ -4,7 +4,7 @@ import io
 import re
 import json
 import xml.etree.ElementTree as ET
-from app.image_service import generate_cover, upload_to_cdn, flush_cdn_cache_to_db
+from app.image_service import generate_cover, upload_to_cdn, get_cached_cdn_url, flush_cdn_cache_to_db
 
 # Keep official OOXML default namespace (<worksheet xmlns="..."> instead of <ns0:worksheet>)
 ET.register_namespace('', 'http://schemas.openxmlformats.org/spreadsheetml/2006/main')
@@ -121,8 +121,11 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
             except Exception:
                 pass
             local_raw_path = f"app/static/covers/{fname}"
+            cached_cdn = get_cached_cdn_url(fname)
+            if cached_cdn:
+                return (img_idx, cached_cdn)
             if os.path.exists(local_raw_path) and os.path.getsize(local_raw_path) > 5000:
-                uploaded_cdn = upload_to_cdn(local_raw_path)
+                uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=1, fast_fail=True)
                 if uploaded_cdn and uploaded_cdn.startswith('http'):
                     return (img_idx, uploaded_cdn)
             return (img_idx, f"https://megatool-yrho.onrender.com/static/covers/{fname}")
@@ -130,15 +133,19 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
         url_hash = hashlib.md5(raw_img_url.encode('utf-8')).hexdigest()[:10]
         raw_filename = f"raw_{sku}_{url_hash}.jpg"
         local_raw_path = f"app/static/covers/{raw_filename}"
+        # Instant Neon/memory CDN cache hit BEFORE downloading KTW image!
+        cached_cdn = get_cached_cdn_url(raw_filename)
+        if cached_cdn:
+            return (img_idx, cached_cdn)
         try:
             if not os.path.exists(local_raw_path):
                 from app.image_service import fetch_image_safe
                 im = fetch_image_safe(raw_img_url)
-                im.convert('RGB').save(local_raw_path, 'JPEG', quality=95)
+                im.convert('RGB').save(local_raw_path, 'JPEG', quality=92)
 
             # Tier 1: Cloudflare CDN
             if os.path.exists(local_raw_path):
-                uploaded_cdn = upload_to_cdn(local_raw_path)
+                uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=1, fast_fail=True)
                 if uploaded_cdn and uploaded_cdn.startswith('http'):
                     return (img_idx, uploaded_cdn)
 
@@ -167,6 +174,15 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
     url_hash = hashlib.md5(f"{raw_img_url}_{brand}_{badge_text}_{shop_name}_standard".encode('utf-8')).hexdigest()[:10]
     local_img_path = f"app/static/covers/{sku}_{url_hash}.jpg"
     filename = f"{sku}_{url_hash}.jpg"
+
+    # Instant Neon/memory CDN cache hit BEFORE downloading KTW or running Pillow!
+    cached_cdn = get_cached_cdn_url(filename)
+    if cached_cdn:
+        return (img_idx, cached_cdn)
+
+    # Gallery angles (#2-#9) render at crisp 1200x1200 (4x faster render, 4x less RAM, ~220KB vs 1.6MB upload).
+    # Cover #1 (img_idx == 0) keeps full 2400x2400 Ultra-HD.
+    angle_hd_scale = 1 if img_idx > 0 else 2
     try:
         if not (os.path.exists(local_img_path) and os.path.getsize(local_img_path) > 5000):
             generate_cover(
@@ -182,10 +198,11 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
                 custom_hero_pills=c_pills,
                 custom_spec_cards=c_cards,
                 custom_trust_s1=c_s1,
-                custom_trust_s2=c_s2
+                custom_trust_s2=c_s2,
+                hd_scale=angle_hd_scale
             )
-        # Tier 1: Cloudflare CDN (Freeimage / iili.io)
-        uploaded_cdn = upload_to_cdn(local_img_path)
+        # Tier 1: Cloudflare CDN (Freeimage / iili.io) with fast batch circuit breaker
+        uploaded_cdn = upload_to_cdn(local_img_path, max_retries=1, fast_fail=True)
         if uploaded_cdn and uploaded_cdn.startswith('http'):
             return (img_idx, uploaded_cdn)
 
@@ -408,8 +425,8 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
             return use_template
 
         cdn_results = {}
-        # Limit to max_workers=2 on Render 512MB RAM to prevent OOM crashes during multi-item 9-image exports!
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        # 4 workers safe on Render 512MB RAM since gallery angles (#2-#9) render at crisp 1200x1200 (4x less RAM)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             future_to_idx = {
                 executor.submit(
                     _process_single_image, 
