@@ -118,11 +118,11 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
             except Exception:
                 pass
             local_raw_path = f"app/static/covers/{fname}"
-            if os.path.exists(local_raw_path):
+            if os.path.exists(local_raw_path) and os.path.getsize(local_raw_path) > 5000:
                 uploaded_cdn = upload_to_cdn(local_raw_path)
                 if uploaded_cdn and uploaded_cdn.startswith('http'):
                     return (img_idx, uploaded_cdn)
-                return (img_idx, f"https://megatool-yrho.onrender.com/static/covers/{fname}")
+            return (img_idx, f"https://megatool-yrho.onrender.com/static/covers/{fname}")
 
         url_hash = hashlib.md5(raw_img_url.encode('utf-8')).hexdigest()[:10]
         raw_filename = f"raw_{sku}_{url_hash}.jpg"
@@ -160,28 +160,27 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
     c_cards = info.get('custom_spec_cards')
     c_s1 = info.get('custom_trust_s1')
     c_s2 = info.get('custom_trust_s2')
-    from app.image_service import AUTO_SPEC_TYPO_VER
-    typo_ver = f"_{AUTO_SPEC_TYPO_VER}" if cur_tmpl_type == "auto_spec" else ""
-    extra_hash = f"{c_model}_{c_cat}_{c_pills}_{c_cards}_{c_s1}_{c_s2}"
-    url_hash = hashlib.md5(f"{raw_img_url}_{brand}_{badge_text}_{shop_name}_{cur_tmpl_type}{typo_ver}_{extra_hash}".encode('utf-8')).hexdigest()[:10]
+    # Standard angle frame only depends on raw_img_url + brand + badge_text + shop_name -> stable cache key across re-exports!
+    url_hash = hashlib.md5(f"{raw_img_url}_{brand}_{badge_text}_{shop_name}_standard".encode('utf-8')).hexdigest()[:10]
     local_img_path = f"app/static/covers/{sku}_{url_hash}.jpg"
     filename = f"{sku}_{url_hash}.jpg"
     try:
-        generate_cover(
-            raw_img_url,
-            local_img_path,
-            brand=brand,
-            sku=sku,
-            badge_text=badge_text,
-            shop_name=shop_name,
-            template_type=cur_tmpl_type,
-            custom_model=c_model,
-            custom_category=c_cat,
-            custom_hero_pills=c_pills,
-            custom_spec_cards=c_cards,
-            custom_trust_s1=c_s1,
-            custom_trust_s2=c_s2
-        )
+        if not (os.path.exists(local_img_path) and os.path.getsize(local_img_path) > 5000):
+            generate_cover(
+                raw_img_url,
+                local_img_path,
+                brand=brand,
+                sku=sku,
+                badge_text=badge_text,
+                shop_name=shop_name,
+                template_type=cur_tmpl_type,
+                custom_model=c_model,
+                custom_category=c_cat,
+                custom_hero_pills=c_pills,
+                custom_spec_cards=c_cards,
+                custom_trust_s1=c_s1,
+                custom_trust_s2=c_s2
+            )
         # Tier 1: Cloudflare CDN (Freeimage / iili.io)
         uploaded_cdn = upload_to_cdn(local_img_path)
         if uploaded_cdn and uploaded_cdn.startswith('http'):
@@ -196,8 +195,6 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
         if os.path.exists(local_img_path):
             render_url = f"https://megatool-yrho.onrender.com/static/covers/{filename}"
             return (img_idx, render_url)
-    except Exception as e:
-        print(f"Error applying template to {sku} image {img_idx}:", e)
 
     # Tier 3: Direct original high-res KTW image URL
     if raw_img_url and raw_img_url.startswith('http'):
@@ -348,7 +345,8 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
             return use_template
 
         cdn_results = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+        # Limit to max_workers=2 on Render 512MB RAM to prevent OOM crashes during multi-item 9-image exports!
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             future_to_idx = {
                 executor.submit(
                     _process_single_image, 
@@ -372,6 +370,16 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
                         cdn_results[img_idx] = cdn_url
                 except Exception as e:
                     print(f"Failed processing image {idx} for {sku}:", e)
+
+        # Release Pillow image memory immediately after each SKU to stay well below 512MB RAM
+        try:
+            import gc
+            from app.image_service import _HERO_PRODUCT_CACHE, _RAW_IMG_CACHE
+            _HERO_PRODUCT_CACHE.clear()
+            _RAW_IMG_CACHE.clear()
+            gc.collect()
+        except Exception:
+            pass
 
         cdn_urls = [cdn_results[i] for i in range(len(raw_images)) if i in cdn_results]
         if not cdn_urls and raw_images:
@@ -678,6 +686,11 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
 
     for b_type, b_items, b_title, b_tier in batches:
         if b_type == 'single':
+            if progress_callback:
+                try:
+                    progress_callback(processed_count, total_items, b_items[0]['sku'])
+                except Exception:
+                    pass
             p_data = process_item_data(b_items[0])
             processed_count += 1
             if progress_callback:
@@ -690,6 +703,11 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
         else: # 'group'
             group_processed = []
             for it in b_items:
+                if progress_callback:
+                    try:
+                        progress_callback(processed_count, total_items, it['sku'])
+                    except Exception:
+                        pass
                 p_data = process_item_data(it)
                 processed_count += 1
                 if progress_callback:

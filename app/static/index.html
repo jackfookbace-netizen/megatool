@@ -8210,10 +8210,10 @@ toggleListedSort(field) {
                                     badge: item.badge || this.customBadgeText,
                                     variation_name: item.variation_name || item.name,
                                     shopee_title: item.shopee_title || undefined,
-                                    selected_image: item.selected_image || item.image,
+                                    selected_image: item.cdn_url || item.selected_image || item.image,
                                     selected_images: (item.selected_images && item.selected_images.length > 0)
-                                        ? item.selected_images
-                                        : (item.selected_image ? [item.selected_image] : undefined),
+                                        ? item.selected_images.map((u, idx) => (idx === 0 && item.cdn_url) ? item.cdn_url : u)
+                                        : ((item.cdn_url || item.selected_image) ? [item.cdn_url || item.selected_image] : undefined),
                                     use_template: item.use_template !== false,
                                     template_type: item.template_type || 'auto_spec',
                                     unframed_images: item.unframed_images || [],
@@ -8253,10 +8253,12 @@ toggleListedSort(field) {
                             const data = await res.json();
                             if (data.task_id) {
                                 const taskId = data.task_id;
+                                let pollMisses = 0;
                                 const pollInterval = setInterval(async () => {
                                     try {
                                         const pRes = await fetch(`/api/export-progress/${taskId}`, { headers: this.getHeaders() });
                                         if (pRes.ok) {
+                                            pollMisses = 0;
                                             const pData = await pRes.json();
                                             this.exportProgress = pData;
                                             if (pData.status === 'completed') {
@@ -8270,11 +8272,26 @@ toggleListedSort(field) {
                                                 alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + (pData.message || 'Unknown error'));
                                                 this.$nextTick(() => lucide.createIcons());
                                             }
+                                        } else {
+                                            pollMisses += 1;
+                                            if (pRes.status === 404 || pollMisses >= 6) {
+                                                clearInterval(pollInterval);
+                                                this.exporting = false;
+                                                alert('เซิร์ฟเวอร์รีสตาร์ตหรือหมดเวลาระหว่างสร้างไฟล์ (HTTP ' + pRes.status + ') กรุณากด "สร้างไฟล์ Excel ยิง Shopee" ใหม่อีกครั้งครับ');
+                                                this.$nextTick(() => lucide.createIcons());
+                                            }
                                         }
                                     } catch (err) {
+                                        pollMisses += 1;
                                         console.error('Polling error:', err);
+                                        if (pollMisses >= 8) {
+                                            clearInterval(pollInterval);
+                                            this.exporting = false;
+                                            alert('การเชื่อมต่อขัดข้องระหว่างสร้างไฟล์ กรุณาลองกดใหม่อีกครั้งครับ');
+                                            this.$nextTick(() => lucide.createIcons());
+                                        }
                                     }
-                                }, 800);
+                                }, 1200);
                                 return;
                             } else if (data.download_url) {
                                 this.downloadUrl = data.download_url;
