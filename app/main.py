@@ -1531,7 +1531,21 @@ def api_export(req: ExportRequest, request: Request, authorization: Optional[str
             export_tasks[task_id]["current"] = len(items_data)
             export_tasks[task_id]["total"] = len(items_data)
             export_tasks[task_id]["percent"] = 100
-            export_tasks[task_id]["download_url"] = file_url
+            exp_fname = os.path.basename(file_url)
+            # Backup latest ~120KB Excel into Neon PostgreSQL so Download still works even after a Render restart
+            try:
+                import base64
+                exp_local = os.path.join("app/static", exp_fname)
+                if os.path.exists(exp_local):
+                    with open(exp_local, "rb") as ef:
+                        save_json_store("last_shopee_export.json", {
+                            "filename": exp_fname,
+                            "b64": base64.b64encode(ef.read()).decode("ascii"),
+                            "created_at": time.time()
+                        })
+            except Exception as be:
+                print("Backup last_shopee_export warning:", be)
+            export_tasks[task_id]["download_url"] = f"/api/download-export/{exp_fname}"
             export_tasks[task_id]["sku"] = ""
         except Exception as e:
             print(f"Export task {task_id} failed:", e)
@@ -1547,6 +1561,38 @@ def api_export_progress(task_id: str):
     if not task:
         raise HTTPException(status_code=404, detail="Export task not found")
     return task
+
+@app.get("/api/download-export/{filename}")
+def api_download_export(filename: str):
+    safe_name = os.path.basename(filename)
+    if not safe_name.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Invalid export filename")
+    local_path = os.path.join("app/static", safe_name)
+    if not os.path.exists(local_path):
+        # Recover from Neon-backed last_shopee_export.json if Render restarted since generation
+        try:
+            import base64
+            backup_p = os.path.join("app/data", "last_shopee_export.json")
+            if os.path.exists(backup_p):
+                with open(backup_p, "r", encoding="utf-8") as bf:
+                    bdata = json.load(bf)
+                if isinstance(bdata, dict) and bdata.get("filename") == safe_name and bdata.get("b64"):
+                    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+                    with open(local_path, "wb") as out_f:
+                        out_f.write(base64.b64decode(bdata["b64"]))
+        except Exception as re_err:
+            print("Recover export from Neon backup failed:", re_err)
+    if not os.path.exists(local_path):
+        raise HTTPException(status_code=404, detail="ไม่พบไฟล์ Excel นี้แล้ว กรุณากดสร้างไฟล์ใหม่อีกครั้ง")
+    return FileResponse(
+        local_path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=safe_name,
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "Cache-Control": "no-store"
+        }
+    )
 
 class BatchAutoSpecRequest(BaseModel):
     shop_id: Optional[str] = "shop_1"
