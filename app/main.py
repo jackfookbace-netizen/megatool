@@ -96,93 +96,149 @@ def _save_saved_covers_db(db: dict):
     clean_db = {k: _deduplicate_sku_covers(v) for k, v in (db or {}).items()}
     save_json_store("saved_covers.json", clean_db)
 
+_COVER_HEAL_SEMAPHORE = threading.Semaphore(2)
+_COVER_FILE_LOCKS = {}
+_COVER_LOCKS_GUARD = threading.Lock()
+
+def _get_cover_file_lock(fname: str) -> threading.Lock:
+    with _COVER_LOCKS_GUARD:
+        lk = _COVER_FILE_LOCKS.get(fname)
+        if lk is None:
+            lk = threading.Lock()
+            _COVER_FILE_LOCKS[fname] = lk
+        return lk
+
+def _extract_sku_from_cover_filename(filename: str) -> str:
+    # Handles SKUs containing underscores (e.g. DC-DCJZ1202I_E_megatool_auto_spec_xxxx_preview.jpg)
+    m = re.split(r'_(?:megatool|bigpower|bigpowertools|auto_spec|standard)_', filename, maxsplit=1, flags=re.IGNORECASE)
+    if len(m) >= 2 and m[0]:
+        return m[0]
+    return filename.split("_")[0]
+
 @app.get("/static/covers/{filename}")
 def serve_cover_image(filename: str):
     file_path = os.path.join("app/static/covers", filename)
-    if os.path.exists(file_path):
-        return FileResponse(file_path, media_type="image/jpeg")
+    cache_headers = {"Cache-Control": "public, max-age=86400"}
+    if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
+        return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
 
-    # Self-Healing: Re-generate on demand if missing after container deploy/reboot
-    db = _load_saved_covers_db()
-    clean_target = f"/static/covers/{filename}"
-    matched_entry = None
-    for sku, items in db.items():
-        for item in items:
-            u = (item.get("url") if isinstance(item, dict) else str(item)).split("?")[0]
-            if u == clean_target or filename in u:
-                matched_entry = item
-                break
-        if matched_entry:
-            break
-
-    # Fallback: check if SKU can be inferred from filename
-    if not matched_entry:
-        possible_sku = filename.split("_")[0]
-        if possible_sku in db and db[possible_sku]:
-            matched_entry = db[possible_sku][0]
-        elif "_" in filename:
-            cust_specs = {}
+    # Per-filename lock prevents duplicate concurrent generation (e.g. main canvas + thumbnail hitting same URL)
+    # and global Semaphore(2) prevents 19-thread OOM crashes on Render 512MB Free Tier!
+    file_lock = _get_cover_file_lock(filename)
+    with file_lock:
+        # Re-check disk after acquiring per-file lock (another thread may have just finished writing it!)
+        if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
+            return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
+        elif os.path.exists(file_path):
             try:
-                if os.path.exists("app/data/cover_customizations.json"):
-                    with open("app/data/cover_customizations.json", "r", encoding="utf-8") as cf:
-                        cust_all = json.load(cf)
-                        cust_specs = cust_all.get(possible_sku) or {}
+                os.remove(file_path)
             except Exception:
                 pass
-            matched_entry = {
-                "sku": possible_sku,
-                "template_type": "standard" if "_standard_" in filename else "auto_spec",
-                "shop_name": "BIGPOWER TOOLS" if "bigpower" in filename.lower() else "MEGATOOL",
-                "specs": cust_specs
-            }
 
-    if matched_entry and isinstance(matched_entry, dict):
-        try:
-            specs = matched_entry.get("specs", {})
-            sku = matched_entry.get("sku") or filename.split("_")[0]
+        # Self-Healing: Re-generate on demand if missing after container deploy/reboot
+        db = _load_saved_covers_db()
+        clean_target = f"/static/covers/{filename}"
+        matched_entry = None
+        for sku, items in db.items():
+            for item in items:
+                u = (item.get("url") if isinstance(item, dict) else str(item)).split("?")[0]
+                if u == clean_target or filename in u:
+                    matched_entry = item
+                    break
+            if matched_entry:
+                break
+
+        # Fast-path: if Neon/saved_covers already has a valid permanent Cloudflare iili.io CDN URL, redirect immediately!
+        if isinstance(matched_entry, dict):
+            cdn_fast = matched_entry.get("cdn_url")
+            if cdn_fast and str(cdn_fast).startswith("https://iili.io/") and filename not in str(cdn_fast):
+                from fastapi.responses import RedirectResponse
+                return RedirectResponse(cdn_fast, status_code=302)
+
+        # Fallback: infer SKU cleanly even if SKU contains underscores (e.g. DC-DCJZ1202I_E)
+        if not matched_entry:
+            possible_sku = _extract_sku_from_cover_filename(filename)
+            if possible_sku in db and db[possible_sku]:
+                matched_entry = db[possible_sku][0]
+            elif "_" in filename:
+                cust_specs = {}
+                try:
+                    if os.path.exists("app/data/cover_customizations.json"):
+                        with open("app/data/cover_customizations.json", "r", encoding="utf-8") as cf:
+                            cust_all = json.load(cf)
+                            cust_specs = cust_all.get(possible_sku) or {}
+                except Exception:
+                    pass
+                matched_entry = {
+                    "sku": possible_sku,
+                    "template_type": "standard" if "_standard_" in filename else "auto_spec",
+                    "shop_name": "BIGPOWER TOOLS" if "bigpower" in filename.lower() else "MEGATOOL",
+                    "specs": cust_specs
+                }
+
+        if matched_entry and isinstance(matched_entry, dict):
             raw_url = matched_entry.get("image_url")
-            if not raw_url:
-                from app.ktw_service import get_product_detail, extract_product_images
-                ktw_det = get_product_detail(sku) or {}
-                imgs = extract_product_images(ktw_det)
-                raw_url = imgs[0] if imgs else None
+            try:
+                specs = matched_entry.get("specs", {})
+                sku = matched_entry.get("sku") or _extract_sku_from_cover_filename(filename)
+                if not raw_url:
+                    from app.ktw_service import get_product_detail, extract_product_images
+                    ktw_det = get_product_detail(sku) or {}
+                    imgs = extract_product_images(ktw_det)
+                    raw_url = imgs[0] if imgs else None
 
-            if raw_url:
-                os.makedirs(os.path.dirname(file_path), exist_ok=True)
-                from app.image_service import generate_cover
-                from app.ktw_service import clean_brand_name
-                brand = matched_entry.get("brand") or clean_brand_name(None, sku)
-                generate_cover(
-                    raw_url,
-                    file_path,
-                    brand=brand,
-                    sku=sku,
-                    badge_text=matched_entry.get("badge_text", "มีสต็อกพร้อมส่งทันที"),
-                    shop_name=matched_entry.get("shop_name", "MEGATOOL"),
-                    template_type=matched_entry.get("template_type", "auto_spec"),
-                    custom_model=specs.get("custom_model"),
-                    custom_category=specs.get("custom_category"),
-                    custom_hero_pills=specs.get("custom_hero_pills"),
-                    custom_spec_cards=specs.get("custom_spec_cards"),
-                    custom_trust_s1=specs.get("custom_trust_s1"),
-                    custom_trust_s2=specs.get("custom_trust_s2")
-                )
-                if os.path.exists(file_path):
-                    return FileResponse(file_path, media_type="image/jpeg")
-        except Exception as e:
-            print(f"Auto-heal cover {filename} failed:", e)
+                if raw_url:
+                    os.makedirs(os.path.dirname(file_path), exist_ok=True)
+                    from app.image_service import generate_cover
+                    from app.ktw_service import clean_brand_name
+                    brand = matched_entry.get("brand") or clean_brand_name(None, sku)
+                    with _COVER_HEAL_SEMAPHORE:
+                        generate_cover(
+                            raw_url,
+                            file_path,
+                            brand=brand,
+                            sku=sku,
+                            badge_text=matched_entry.get("badge_text", "มีสต็อกพร้อมส่งทันที"),
+                            shop_name=matched_entry.get("shop_name", "MEGATOOL"),
+                            overwrite=True,
+                            template_type=matched_entry.get("template_type", "auto_spec"),
+                            custom_model=specs.get("custom_model"),
+                            custom_category=specs.get("custom_category"),
+                            custom_hero_pills=specs.get("custom_hero_pills"),
+                            custom_spec_cards=specs.get("custom_spec_cards"),
+                            custom_trust_s1=specs.get("custom_trust_s1"),
+                            custom_trust_s2=specs.get("custom_trust_s2")
+                        )
+                        try:
+                            import gc
+                            from app.image_service import _HERO_PRODUCT_CACHE, _RAW_IMG_CACHE
+                            _HERO_PRODUCT_CACHE.clear()
+                            _RAW_IMG_CACHE.clear()
+                            gc.collect()
+                        except Exception:
+                            pass
+                    if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
+                        # Queue permanent CDN upload so future restarts never need to re-generate this cover
+                        if not matched_entry.get("cdn_url"):
+                            try:
+                                _enqueue_batch_cdn_uploads([(file_path, sku, clean_target)], "shop_1")
+                            except Exception:
+                                pass
+                        return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
+            except Exception as e:
+                print(f"Auto-heal cover {filename} failed:", e)
 
-        # Fallback to CDN redirect if available so image NEVER fails to open
-        cdn_u = matched_entry.get("cdn_url")
-        if cdn_u and str(cdn_u).startswith("http") and filename not in str(cdn_u):
-            from fastapi.responses import RedirectResponse
-            return RedirectResponse(cdn_u, status_code=302)
+            # Fallback to CDN redirect if available so image NEVER fails to open
+            cdn_u = matched_entry.get("cdn_url")
+            if cdn_u and str(cdn_u).startswith("http") and filename not in str(cdn_u):
+                from fastapi.responses import RedirectResponse
+                return RedirectResponse(cdn_u, status_code=302)
 
-        # Bulletproof fallback: Redirect to original KTW image URL so browser never shows broken icon!
-        raw_fallback = matched_entry.get("image_url") or raw_url
-        if raw_fallback and str(raw_fallback).startswith("http"):
-            from fastapi.responses import RedirectResponse
-            return RedirectResponse(raw_fallback, status_code=302)
+            # Bulletproof fallback: Redirect to original KTW image URL so browser never shows broken icon!
+            raw_fallback = matched_entry.get("image_url") or raw_url
+            if raw_fallback and str(raw_fallback).startswith("http"):
+                from fastapi.responses import RedirectResponse
+                return RedirectResponse(raw_fallback, status_code=302)
 
     raise HTTPException(status_code=404, detail="Cover not found")
 
@@ -545,6 +601,20 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
                         it["cost_price"] = listed_map[sku]["cost_price"]
                         cost_changed = True
 
+            # Also populate permanent Cloudflare cdn_url from saved_covers.json so cart thumbnails load instantaneously even after Render restarts
+            sc_for_cart = _load_saved_covers_db()
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                s_k = (it.get("sku") or "").strip()
+                sel_k = str(it.get("selected_image") or "").split("?")[0]
+                if s_k and not it.get("cdn_url") and "/static/covers/" in sel_k:
+                    for sc_e in (sc_for_cart.get(s_k) or []):
+                        if isinstance(sc_e, dict) and str(sc_e.get("url") or "").split("?")[0] == sel_k and sc_e.get("cdn_url"):
+                            it["cdn_url"] = sc_e["cdn_url"]
+                            cost_changed = True
+                            break
+
             if cost_changed:
                 cdata[shop_id or "shop_1"] = items
                 save_json_store("cart.json", cdata)
@@ -566,6 +636,21 @@ def api_save_cart(req: SaveCartRequest):
         except Exception:
             cdata = {}
     sid = req.shop_id or "shop_1"
+    # Preserve permanent Cloudflare CDN URLs from saved_covers.json so client saves never erase cdn_url back to None
+    try:
+        sc_db = _load_saved_covers_db()
+        for it in (req.items or []):
+            if not isinstance(it, dict):
+                continue
+            sku_i = (it.get("sku") or "").strip()
+            sel_i = str(it.get("selected_image") or "").split("?")[0]
+            if sku_i and not it.get("cdn_url") and "/static/covers/" in sel_i:
+                for sc_e in (sc_db.get(sku_i) or []):
+                    if isinstance(sc_e, dict) and str(sc_e.get("url") or "").split("?")[0] == sel_i and sc_e.get("cdn_url"):
+                        it["cdn_url"] = sc_e["cdn_url"]
+                        break
+    except Exception:
+        pass
     cdata[sid] = req.items
     try:
         import json
@@ -1066,7 +1151,8 @@ def api_save_cover_entry(req: SaveCoverRequest):
     exists = False
     for existing in db[req.sku]:
         existing_url = (existing.get("url") if isinstance(existing, dict) else str(existing)).split("?")[0]
-        if existing_url == clean_url:
+        existing_cdn = (existing.get("cdn_url") if isinstance(existing, dict) else "") or ""
+        if existing_url == clean_url or (existing_cdn and existing_cdn.split("?")[0] == clean_url):
             exists = True
             if isinstance(existing, dict):
                 if req.specs: existing["specs"] = req.specs
@@ -1153,10 +1239,19 @@ def api_preview_cover(req: PreviewRequest):
         preview_url = f"/static/covers/{output_filename}?t={t_stamp}"
 
         # Auto-register newly generated cover into saved_covers.json ONLY if auto_spec cover
+        cdn_uploaded = None
         if tmpl_type == "auto_spec":
+            # Upload synchronously (~1s) to permanent Cloudflare iili.io CDN so covers NEVER break after Render restarts/sleeps!
+            try:
+                from app.image_service import upload_to_cdn
+                cdn_res = upload_to_cdn(output_path, max_retries=2, force=True)
+                if cdn_res and cdn_res.startswith("http"):
+                    cdn_uploaded = cdn_res
+            except Exception as ue:
+                print("Sync CDN upload skipped:", ue)
+
             try:
                 from datetime import datetime
-                import threading
                 db = _load_saved_covers_db()
                 if req.sku not in db:
                     db[req.sku] = []
@@ -1169,9 +1264,9 @@ def api_preview_cover(req: PreviewRequest):
                     None
                 )
                 if existing_entry:
-                    if existing_entry.get("url", "").split("?")[0] != clean_url:
-                        existing_entry["url"] = clean_url
-                        existing_entry["cdn_url"] = None
+                    existing_entry["url"] = clean_url
+                    if cdn_uploaded:
+                        existing_entry["cdn_url"] = cdn_uploaded
                     existing_entry["image_url"] = req.image_url
                     existing_entry["brand"] = brand
                     existing_entry["badge_text"] = req.badge_text
@@ -1189,7 +1284,7 @@ def api_preview_cover(req: PreviewRequest):
                 else:
                     new_cover_entry = {
                         "url": clean_url,
-                        "cdn_url": None,
+                        "cdn_url": cdn_uploaded,
                         "sku": req.sku,
                         "image_url": req.image_url,
                         "brand": brand,
@@ -1232,33 +1327,20 @@ def api_preview_cover(req: PreviewRequest):
                 except Exception as ce:
                     print("Auto-save cover_customizations error:", ce)
 
-                # Background CDN upload so the cover has a permanent global URL
-                def bg_upload_cover(target_file, target_sku, target_clean_url):
-                    try:
-                        from app.image_service import upload_to_cdn
-                        cdn_res = upload_to_cdn(target_file, force=True)
-                        if cdn_res and cdn_res.startswith("http"):
-                            cur_db = _load_saved_covers_db()
-                            if target_sku in cur_db:
-                                for it in cur_db[target_sku]:
-                                    if isinstance(it, dict) and it.get("url", "").split("?")[0] == target_clean_url:
-                                        it["cdn_url"] = cdn_res
-                                        break
-                                _save_saved_covers_db(cur_db)
-                    except Exception as ex:
-                        print("Background CDN upload error:", ex)
-
-                threading.Thread(target=bg_upload_cover, args=(output_path, req.sku, clean_url), daemon=True).start()
+                # Fallback background retry ONLY if sync CDN upload did not succeed
+                if not cdn_uploaded:
+                    _enqueue_batch_cdn_uploads([(output_path, req.sku, clean_url)], "shop_1")
             except Exception as e:
                 print("Auto-save cover failed:", e)
 
-        cdn_cached = None
-        try:
-            with open("app/static/covers/cdn_cache.json", "r", encoding="utf-8") as f:
-                c_data = json.load(f)
-                cdn_cached = c_data.get(output_filename)
-        except Exception:
-            pass
+        cdn_cached = cdn_uploaded
+        if not cdn_cached:
+            try:
+                with open("app/static/covers/cdn_cache.json", "r", encoding="utf-8") as f:
+                    c_data = json.load(f)
+                    cdn_cached = c_data.get(output_filename)
+            except Exception:
+                pass
 
         return {"preview_url": preview_url, "cdn_url": cdn_cached}
     except Exception as e:

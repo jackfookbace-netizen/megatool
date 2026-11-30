@@ -3,6 +3,7 @@ import io
 import gc
 import json
 import time
+import threading
 import re
 import math
 import functools
@@ -570,6 +571,22 @@ def draw_vector_shield(canvas, cx, cy, size=52, fill_color=(239, 28, 37)):
     down = im.resize((real_size, real_size), Image.Resampling.LANCZOS)
     canvas.paste(down, (real_cx - real_size // 2, real_cy - real_size // 2), down)
 
+def _save_jpeg_atomic(img_rgb, output_path, quality=98):
+    """Writes JPEG atomically via temp file + os.replace so concurrent readers NEVER see a half-written/corrupt cover."""
+    abs_out = os.path.abspath(output_path)
+    os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+    tmp_path = f"{abs_out}.{threading.get_ident()}.{int(time.time() * 1000)}.tmp"
+    try:
+        img_rgb.save(tmp_path, "JPEG", quality=quality, subsampling=0, optimize=True)
+        os.replace(tmp_path, abs_out)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+
 def get_official_brand_logo(brand_name):
     if not brand_name:
         return None
@@ -954,8 +971,7 @@ def generate_auto_spec_cover(
     draw_hq(canvas, trust_s2, trust_txt_x, trust_card_y + int(trust_card_h * 0.78), "bold", s2_sz, trust_s2_color)
 
     final_rgb = canvas.convert('RGB')
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    final_rgb.save(output_path, "JPEG", quality=98, subsampling=0, optimize=True)
+    _save_jpeg_atomic(final_rgb, output_path, quality=95)
     try:
         final_rgb.close()
         canvas.close()
@@ -1213,10 +1229,9 @@ def generate_cover(
     if return_image:
         return canvas
 
-    # 7. Save
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    # 7. Save atomically
     final_img = canvas.convert('RGB')
-    final_img.save(output_path, 'JPEG', quality=98, subsampling=0, optimize=True)
+    _save_jpeg_atomic(final_img, output_path, quality=95)
     return output_path
 
 import threading
@@ -1993,8 +2008,7 @@ def generate_collage(
     # 8. Outer Border
     draw.rectangle([(0, 0), (CANVAS_SIZE - 1, CANVAS_SIZE - 1)], outline=theme_color, width=border_w)
 
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    canvas.convert('RGB').save(output_path, "JPEG", quality=98, subsampling=0, optimize=True)
+    _save_jpeg_atomic(canvas.convert('RGB'), output_path, quality=95)
     return output_path
 
 
@@ -3769,8 +3783,5 @@ def generate_comparison_card(
     ft_w = ft_b[2] - ft_b[0]
     draw.text(((CANVAS_SIZE - ft_w) // 2, 1142), footer_text, font=font_footer, fill=(71, 85, 105, 255))
 
-    out_dir = os.path.dirname(output_path)
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-    canvas.convert('RGB').save(output_path, "JPEG", quality=98, subsampling=0, optimize=True)
+    _save_jpeg_atomic(canvas.convert('RGB'), output_path, quality=95)
     return output_path

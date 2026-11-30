@@ -2257,7 +2257,7 @@
                         <div @click="openImageLightbox(getCanvasImageUrl())"
                              class="w-full max-w-[440px] aspect-square mx-auto bg-white border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center relative shadow-inner cursor-zoom-in group transition-colors hover:border-blue-400 hover:shadow-md"
                              title="คลิกเพื่อดูภาพขนาดใหญ่ (Ultra-HD 2400x2400px)">
-                            <img :src="getCanvasImageUrl()" @error="onCoverLoadError($event)" class="w-full h-full object-contain" style="image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;">
+                            <img :src="getCanvasImageUrl()" @load="$event.target.dataset.retryCount = '0'" @error="onCoverLoadError($event)" class="w-full h-full object-contain" style="image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;">
                             
                             <!-- Instant 2400x2400 Official Pillow-Rendered MEGATOOL Frame PNG (0ms, 100% Exact Scale on all angles) -->
                             <img x-show="shouldShowInstantFrameOverlay()"
@@ -3274,7 +3274,7 @@
                                                 <div class="flex items-center space-x-3.5 min-w-0 flex-1">
                                                     <!-- Thumbnail -->
                                                     <div class="relative shrink-0">
-                                                        <img :src="batch.item.cdn_url || batch.item.selected_image || batch.item.image" @error="onCartItemImageError(batch.item, $event)" class="w-13 h-13 sm:w-14 sm:h-14 object-contain rounded-xl border border-slate-200 p-1 bg-white shadow-2xs">
+                                                        <img :src="batch.item.cdn_url || batch.item.selected_image || batch.item.image" loading="lazy" @load="$event.target.dataset.retryCount = '0'" @error="onCartItemImageError(batch.item, $event)" class="w-13 h-13 sm:w-14 sm:h-14 object-contain rounded-xl border border-slate-200 p-1 bg-white shadow-2xs">
                                                     </div>
 
                                                     <!-- Info -->
@@ -7458,53 +7458,69 @@ toggleListedSort(field) {
 
                 onCoverLoadError(event) {
                     const el = event && event.target;
-                    const failedUrl = this.renderedCoverUrl;
-                    if (!failedUrl) return;
-                    console.warn('Cover failed to load, attempting retry or raw fallback:', failedUrl);
-                    if (el && !el.dataset.hasRetried) {
-                        el.dataset.hasRetried = '1';
+                    const failedUrl = this.renderedCoverUrl || this.activeCustomCoverUrl;
+                    if (!el || !failedUrl) return;
+                    const retries = parseInt(el.dataset.retryCount || '0', 10);
+                    if (retries < 3) {
+                        el.dataset.retryCount = String(retries + 1);
+                        const delayMs = [1500, 3000, 5000][retries] || 3000;
+                        // If a CDN URL failed, also try the local self-healing /static/covers/ route on retry #2
+                        let retryTarget = failedUrl;
+                        if (retries === 1 && failedUrl.startsWith('http') && Array.isArray(this.savedCoverImages)) {
+                            const match = this.savedCoverImages.find(c => typeof c === 'object' && c && c.cdn_url === failedUrl && c.url);
+                            if (match && match.url) retryTarget = match.url;
+                        }
                         setTimeout(() => {
-                            if (this.renderedCoverUrl === failedUrl) {
-                                el.src = failedUrl.split('?')[0] + '?retry=' + Date.now();
+                            const curActive = this.renderedCoverUrl || this.activeCustomCoverUrl;
+                            if (curActive === failedUrl && el) {
+                                el.src = retryTarget.split('?')[0] + '?retry=' + Date.now();
                             }
-                        }, 1200);
+                        }, delayMs);
                         return;
                     }
-                    // Instant fail-safe: clear renderedCoverUrl so the original raw KTW photo is shown!
-                    this.renderedCoverUrl = null;
+                    // Final fail-safe after 3 retries: cleanly show raw angle photo instead of stuck broken icon
+                    const fallbackRaw = (this.activePreviewItem?.all_images && this.activePreviewItem.all_images[this.selectedImageIndex]) || this.activePreviewItem?.image;
+                    if (fallbackRaw && !el.src.includes(fallbackRaw)) {
+                        el.src = fallbackRaw;
+                    }
                 },
 
                 onSavedCoverImageError(cImg, event) {
                     if (!cImg) return;
                     const el = event && event.target;
                     if (!el) return;
+                    const curSrc = el.getAttribute('src') || el.src || '';
+                    const retries = parseInt(el.dataset.retryCount || '0', 10);
 
-                    // 1. If loaded from local URL and failed, try CDN URL if present
-                    if (typeof cImg === 'object' && cImg.cdn_url && el.src !== cImg.cdn_url) {
+                    // 1. If local URL failed and CDN URL exists, switch to CDN once
+                    if (typeof cImg === 'object' && cImg.cdn_url && !curSrc.includes(cImg.cdn_url) && retries === 0) {
+                        el.dataset.retryCount = '1';
                         el.src = cImg.cdn_url;
                         return;
                     }
 
-                    // 2. If loaded from CDN and failed, try local self-healing route
-                    if (typeof cImg === 'object' && cImg.url && el.src !== cImg.url) {
-                        el.src = cImg.url + (cImg.url.includes('?') ? '&' : '?') + 't=' + Date.now();
+                    // 2. If CDN URL failed and local self-healing route exists, switch to local route once
+                    if (typeof cImg === 'object' && cImg.url && !curSrc.includes(cImg.url.split('?')[0]) && retries <= 1) {
+                        el.dataset.retryCount = String(retries + 1);
+                        el.src = cImg.url.split('?')[0] + '?t=' + Date.now();
                         return;
                     }
 
-                    // 3. Retry once with timestamp so server self-heals missing cover
-                    if (!el.dataset.hasRetried) {
-                        el.dataset.hasRetried = '1';
-                        const targetUrl = typeof cImg === 'object' ? (cImg.cdn_url || cImg.url) : cImg;
+                    // 3. Retry up to 3 times with backoff while Render finishes serialized self-healing
+                    if (retries < 3) {
+                        el.dataset.retryCount = String(retries + 1);
+                        const delayMs = [1500, 3000, 5000][retries] || 3000;
+                        const targetUrl = typeof cImg === 'object' ? (cImg.url || cImg.cdn_url) : cImg;
                         if (targetUrl) {
                             setTimeout(() => {
-                                el.src = targetUrl.split('?')[0] + '?retry=' + Date.now();
-                            }, 500);
+                                if (el) el.src = targetUrl.split('?')[0] + '?retry=' + Date.now();
+                            }, delayMs);
                         }
                         return;
                     }
 
-                    // 4. Bulletproof: Fall back to raw KTW image so thumbnail is never broken!
-                    if (typeof cImg === 'object' && cImg.image_url) {
+                    // 4. Final fallback: raw KTW image so thumbnail is never a broken icon
+                    if (typeof cImg === 'object' && cImg.image_url && !curSrc.includes(cImg.image_url)) {
                         el.src = cImg.image_url;
                     }
                 },
@@ -7512,28 +7528,32 @@ toggleListedSort(field) {
                 onCartItemImageError(item, event) {
                     if (!item) return;
                     const el = event && event.target;
+                    if (!el) return;
+                    const curSrc = el.getAttribute('src') || el.src || '';
+                    const retries = parseInt(el.dataset.retryCount || '0', 10);
 
-                    // 1. Try CDN URL first
-                    if (item.cdn_url && el && el.src !== item.cdn_url) {
+                    // 1. Try CDN URL first if available
+                    if (item.cdn_url && !curSrc.includes(item.cdn_url) && retries === 0) {
+                        el.dataset.retryCount = '1';
                         el.src = item.cdn_url;
-                        item.image = item.cdn_url;
-                        item.selected_image = item.cdn_url;
-                        this.saveCartToStorage();
                         return;
                     }
 
-                    // 2. Retry selected image with timestamp (triggers backend self-healing)
-                    if (item.selected_image && el && !el.dataset.hasRetried) {
-                        el.dataset.hasRetried = '1';
+                    // 2. Retry up to 3 times with backoff while Render finishes serialized self-healing
+                    if (item.selected_image && retries < 3) {
+                        el.dataset.retryCount = String(retries + 1);
+                        const delayMs = [1800, 3500, 6000][retries] || 3500;
                         setTimeout(() => {
-                            el.src = item.selected_image.split('?')[0] + '?retry=' + Date.now();
-                        }, 500);
+                            if (el && item.selected_image) {
+                                el.src = item.selected_image.split('?')[0] + '?retry=' + Date.now();
+                            }
+                        }, delayMs);
                         return;
                     }
 
-                    // 3. Fallback to raw catalog image if really unreachable
+                    // 3. Final fallback to raw catalog image only after retries are exhausted
                     const fallback = (item.all_images && item.all_images[0]) || '';
-                    if (fallback && el && el.src !== fallback) {
+                    if (fallback && !curSrc.includes(fallback)) {
                         el.src = fallback;
                     }
                 },
