@@ -574,6 +574,8 @@ def get_official_brand_logo(brand_name):
     if not brand_name:
         return None
     b_clean = re.sub(r'[^a-zA-Z0-9]', '', str(brand_name)).upper()
+    if not b_clean:
+        return None
     official_dir = os.path.abspath("assets/logos/official")
     candidates = [
         os.path.join(official_dir, f"{str(brand_name).lower()}_official_clean.png"),
@@ -584,6 +586,17 @@ def get_official_brand_logo(brand_name):
     for c in candidates:
         if os.path.exists(c):
             return c
+    # Case-insensitive & punctuation-insensitive fallback (e.g. V-TECH <-> VTECH, WD-40 <-> WD40, DONG CHENG <-> DONGCHENG)
+    try:
+        if os.path.isdir(official_dir):
+            for fn in os.listdir(official_dir):
+                if not fn.lower().endswith(".png"):
+                    continue
+                stem_clean = re.sub(r'[^a-zA-Z0-9]', '', os.path.splitext(fn)[0]).upper()
+                if stem_clean == b_clean:
+                    return os.path.join(official_dir, fn)
+    except Exception:
+        pass
     return None
 
 _HERO_PRODUCT_CACHE = collections.OrderedDict()

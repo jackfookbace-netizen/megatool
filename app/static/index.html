@@ -7819,10 +7819,15 @@ toggleListedSort(field) {
                 getBrandLogoUrl(brand) {
                     if (!brand) return null;
                     const b = String(brand).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-                    const known = ['MAKITA', 'POLO', '3M', 'JASIC', 'KARCHER', 'INGCO', 'FORCE', 'STANLEY', 'BAHCO', 'BANDEX', 'HERO', 'HORSE', 'IRWIN', 'MARATHON', 'NACHI', 'NOVO', 'SANKO', 'TRANE', 'VTECH', 'WD40'];
+                    const known = [
+                        '3M', 'BAHCO', 'BANDEX', 'DEWALT', 'DONGCHENG', 'EBARA', 'FORCE',
+                        'HERO', 'HORSE', 'INGCO', 'IRWIN', 'JASIC', 'KARCHER', 'KNIPEX',
+                        'MAKITA', 'MARATHON', 'MITSUBISHI', 'NACHI', 'NOVO', 'POLO',
+                        'PROTAPE', 'SANKO', 'STANLEY', 'TOKU', 'TOYOX', 'TRANE',
+                        'VALU', 'VITAL', 'VTECH', 'WD40', 'WERA'
+                    ];
                     if (known.includes(b)) {
                         if (b === 'VTECH') return '/assets/logos/official/V-TECH.png';
-                        if (b === 'WD40') return '/assets/logos/official/WD-40.png';
                         return `/assets/logos/official/${b}.png`;
                     }
                     return null;
