@@ -1206,20 +1206,29 @@ def api_preview_cover(req: PreviewRequest):
     brand = req.brand or detect_brand_from_sku(req.sku)
     shop_str = re.sub(r'[^a-zA-Z0-9]', '', (req.shop_name or 'MEGATOOL').lower())
     tmpl_type = req.template_type or "standard"
+    source_img_url = (req.image_url or "").strip()
+    if not source_img_url or not source_img_url.startswith("http") or "/static/covers/" in source_img_url:
+        try:
+            det = get_product_detail(req.sku) or {}
+            raw_imgs = extract_product_images(det)
+            if raw_imgs:
+                source_img_url = raw_imgs[0]
+        except Exception:
+            pass
     from app.image_service import AUTO_SPEC_TYPO_VER
     typo_ver = f"_{AUTO_SPEC_TYPO_VER}" if tmpl_type == "auto_spec" else ""
     custom_str = f"{req.custom_category}_{req.custom_hero_pills}_{req.custom_spec_cards}_{req.custom_trust_s1}_{req.custom_trust_s2}"
-    url_hash = hashlib.md5(f"{req.image_url}_{shop_str}_{tmpl_type}{typo_ver}_{req.badge_text}_{req.custom_model}_{custom_str}".encode('utf-8')).hexdigest()[:8]
+    url_hash = hashlib.md5(f"{source_img_url}_{shop_str}_{tmpl_type}{typo_ver}_{req.badge_text}_{req.custom_model}_{custom_str}".encode('utf-8')).hexdigest()[:8]
     output_filename = f"{req.sku}_{shop_str}_{tmpl_type}_{url_hash}_preview.jpg"
     output_path = f"app/static/covers/{output_filename}"
     
     # Fast Disk Cache for Standard Angle Templates: 0ms return if already generated
-    if tmpl_type == "standard" and os.path.exists(output_path) and os.path.getsize(output_path) > 1000:
+    if tmpl_type == "standard" and os.path.exists(output_path) and os.path.getsize(output_path) > 5000:
         return {"preview_url": f"/static/covers/{output_filename}", "cdn_url": None}
 
     try:
         generate_cover(
-            req.image_url,
+            source_img_url,
             output_path,
             brand=brand,
             sku=req.sku,
@@ -1267,7 +1276,7 @@ def api_preview_cover(req: PreviewRequest):
                     existing_entry["url"] = clean_url
                     if cdn_uploaded:
                         existing_entry["cdn_url"] = cdn_uploaded
-                    existing_entry["image_url"] = req.image_url
+                    existing_entry["image_url"] = source_img_url
                     existing_entry["brand"] = brand
                     existing_entry["badge_text"] = req.badge_text
                     existing_entry["shop_name"] = req.shop_name or "MEGATOOL"
@@ -1286,7 +1295,7 @@ def api_preview_cover(req: PreviewRequest):
                         "url": clean_url,
                         "cdn_url": cdn_uploaded,
                         "sku": req.sku,
-                        "image_url": req.image_url,
+                        "image_url": source_img_url,
                         "brand": brand,
                         "badge_text": req.badge_text,
                         "shop_name": req.shop_name or "MEGATOOL",

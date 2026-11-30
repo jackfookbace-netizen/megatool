@@ -2613,14 +2613,14 @@
                                 </div>
                                 <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/60">
                                     <button type="button"
-                                            @click="coverTemplateType = 'standard'; localStorage.setItem('megatool_cover_template_type', 'standard'); generatePreviewCover()"
+                                            @click="coverTemplateType = 'standard'; localStorage.setItem('megatool_cover_template_type', 'standard'); generatePreviewCover('standard')"
                                             :class="coverTemplateType === 'standard' ? 'bg-white text-slate-900 shadow-xs font-bold border border-slate-300/80' : 'text-slate-600 hover:text-slate-900 font-medium'"
                                             class="py-1.5 px-2 rounded-lg text-xs flex items-center justify-center space-x-1 transition-all cursor-pointer">
                                         <i data-lucide="layout" class="w-3.5 h-3.5 text-slate-600"></i>
                                         <span>แบบ Standard</span>
                                     </button>
                                     <button type="button"
-                                            @click="coverTemplateType = 'auto_spec'; localStorage.setItem('megatool_cover_template_type', 'auto_spec'); generatePreviewCover()"
+                                            @click="coverTemplateType = 'auto_spec'; localStorage.setItem('megatool_cover_template_type', 'auto_spec'); generatePreviewCover('auto_spec')"
                                             :class="coverTemplateType === 'auto_spec' ? 'bg-gradient-to-r from-orange-600 to-amber-600 text-white shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900 font-medium'"
                                             class="py-1.5 px-2 rounded-lg text-xs flex items-center justify-center space-x-1 transition-all cursor-pointer">
                                         <i data-lucide="sparkles" class="w-3.5 h-3.5" :class="coverTemplateType === 'auto_spec' ? 'text-amber-200' : 'text-orange-500'"></i>
@@ -6574,10 +6574,9 @@ toggleListedSort(field) {
                                 this.selectCustomCoverAsActive(this.savedCoverImages[0]);
                             }
                         } else {
-                            this.viewingSavedCover = false;
-                            this.renderedCoverUrl = null;
-                            this.activeCustomCoverUrl = null;
-                            this.generatingPreview = false;
+                            // No saved Auto-Spec cover yet -> generate one immediately when user clicks "ใช้รูปแต่งเป็นปก (Auto-Spec)"
+                            this.coverTemplateType = 'auto_spec';
+                            this.generatePreviewCover('auto_spec');
                         }
                     }
                     this.$nextTick(() => lucide.createIcons());
@@ -7030,7 +7029,7 @@ toggleListedSort(field) {
                         this.customUseTemplate = !this.isImageUnframed(curImg);
                         this.generatingPreview = false;
                         this.$nextTick(() => lucide.createIcons());
-                    } else {
+                    } else if (!this.generatingPreview) {
                         // ZERO delay on open! Instant 2400x2400 MEGATOOL frame overlay is shown in 0ms
                         this.viewingSavedCover = false;
                         this.customUseTemplate = !this.isImageUnframed(curImg);
@@ -7128,12 +7127,16 @@ toggleListedSort(field) {
                     this.$nextTick(() => lucide.createIcons());
                 },
 
-                async generatePreviewCover() {
+                async generatePreviewCover(forceTemplateType = null) {
                     if (!this.activePreviewItem) return;
                     const currentIdx = this.selectedImageIndex;
                     const sku = this.activePreviewItem.sku || this.activePreviewItem.code;
                     const requestSku = sku;
-                    const imgUrl = (this.activePreviewItem.all_images && this.activePreviewItem.all_images[currentIdx]) || this.activePreviewItem.image;
+                    const allRaw = (this.activePreviewItem.all_images || []).filter(u => u && !String(u).includes('/static/covers/'));
+                    let imgUrl = (this.activePreviewItem.all_images && this.activePreviewItem.all_images[currentIdx]) || this.activePreviewItem.image;
+                    if (!imgUrl || String(imgUrl).includes('/static/covers/')) {
+                        imgUrl = allRaw[0] || imgUrl || '';
+                    }
 
                     if (imgUrl && (imgUrl.includes('collage_') || imgUrl.includes('comparison_'))) {
                         this.renderedCoverUrl = imgUrl;
@@ -7143,44 +7146,64 @@ toggleListedSort(field) {
 
                     this.generatingPreview = true;
                     const brand = this.activePreviewItem.brand || this.activePreviewItem.manufacturer;
-                    const tmplType = this.coverTemplateType || 'auto_spec';
+                    const tmplType = forceTemplateType || this.coverTemplateType || 'auto_spec';
+                    const payload = {
+                        sku: requestSku,
+                        image_url: imgUrl,
+                        brand: brand,
+                        badge_text: this.customBadgeText,
+                        shop_name: this.shopName || (this.currentShop && this.currentShop.brand_display) || (this.activeShopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL'),
+                        template_type: tmplType,
+                        custom_model: (this.customCoverModel && String(this.customCoverModel).trim()) ? String(this.customCoverModel).trim() : undefined,
+                        custom_category: (this.customCoverCategory && String(this.customCoverCategory).trim()) ? String(this.customCoverCategory).trim() : undefined,
+                        custom_hero_pills: [this.customHeroPill1, this.customHeroPill2].filter(Boolean),
+                        custom_spec_cards: (this.customSpecCards || []).filter(c => c && c.label && c.val),
+                        custom_trust_s1: (this.customTrustS1 && String(this.customTrustS1).trim()) ? String(this.customTrustS1).trim() : undefined,
+                        custom_trust_s2: (this.customTrustS2 && String(this.customTrustS2).trim()) ? String(this.customTrustS2).trim() : undefined
+                    };
 
                     try {
-                        const res = await fetch('/api/preview-cover', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                sku: requestSku,
-                                image_url: imgUrl,
-                                brand: brand,
-                                badge_text: this.customBadgeText,
-                                shop_name: this.shopName || (this.currentShop && this.currentShop.brand_display) || (this.activeShopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL'),
-                                template_type: tmplType,
-                                custom_model: (this.customCoverModel && this.customCoverModel.trim()) ? this.customCoverModel.trim() : undefined,
-                                custom_category: (this.customCoverCategory && this.customCoverCategory.trim()) ? this.customCoverCategory.trim() : undefined,
-                                custom_hero_pills: [this.customHeroPill1, this.customHeroPill2].filter(Boolean),
-                                custom_spec_cards: (this.customSpecCards || []).filter(c => c && c.label && c.val),
-                                custom_trust_s1: (this.customTrustS1 && this.customTrustS1.trim()) ? this.customTrustS1.trim() : undefined,
-                                custom_trust_s2: (this.customTrustS2 && this.customTrustS2.trim()) ? this.customTrustS2.trim() : undefined
-                            })
-                        });
-                        if (res.ok) {
+                        let res = null;
+                        for (let attempt = 0; attempt < 2; attempt++) {
+                            try {
+                                res = await fetch('/api/preview-cover', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify(payload)
+                                });
+                                if (res && res.ok) break;
+                            } catch (netErr) {
+                                console.warn('Preview cover attempt failed:', attempt + 1, netErr);
+                            }
+                            if (attempt === 0) {
+                                await new Promise(r => setTimeout(r, 1500));
+                            }
+                        }
+                        if (res && res.ok) {
                             const data = await res.json();
                             // Race condition guard: verify modal is still open and activePreviewItem matches requestSku
                             if (this.showPreviewModal && this.activePreviewItem && (this.activePreviewItem.sku || this.activePreviewItem.code) === requestSku) {
-                                if (this.selectedImageIndex === currentIdx) {
-                                    this.coverMode = 'custom';
-                                    this.viewingSavedCover = true;
-                                    this.renderedCoverUrl = data.cdn_url || data.preview_url;
-                                    this.activeCustomCoverUrl = data.cdn_url || data.preview_url;
+                                // Show freshly generated same-origin preview_url immediately (0ms, never blocked by office firewall)
+                                // while persisting permanent Cloudflare cdn_url to saved_covers & cart for restarts!
+                                const immediateUrl = data.preview_url || data.cdn_url;
+                                this.coverMode = 'custom';
+                                this.viewingSavedCover = true;
+                                this.renderedCoverUrl = immediateUrl;
+                                this.activeCustomCoverUrl = data.cdn_url || data.preview_url;
+                                if (tmplType === 'auto_spec') {
                                     this.saveRenderedCoverToList(requestSku, data.preview_url, data.cdn_url, imgUrl, tmplType);
                                 }
                             }
+                        } else {
+                            const errCode = res ? res.status : 'NETWORK';
+                            console.error('Preview cover HTTP error:', errCode);
+                            alert(`ไม่สามารถแต่งรูปปกได้ชั่วคราว (${errCode}) กรุณาลองกดปุ่มอีกครั้งครับ`);
                         }
                     } catch (e) {
                         console.error('Preview error:', e);
+                        alert('เชื่อมต่อระบบแต่งรูปปกขัดข้อง กรุณาลองกดอีกครั้งครับ');
                     }
-                    if (this.activePreviewItem && (this.activePreviewItem.sku || this.activePreviewItem.code) === requestSku && this.selectedImageIndex === currentIdx) {
+                    if (this.activePreviewItem && (this.activePreviewItem.sku || this.activePreviewItem.code) === requestSku) {
                         this.generatingPreview = false;
                     }
                     this.$nextTick(() => lucide.createIcons());
