@@ -135,6 +135,48 @@ def serve_cover_image(filename: str):
             except Exception:
                 pass
 
+        # Fast-path #1: Check Neon-hydrated cdn_cache.json for any filename (covers + gallery angles)
+        try:
+            from app.image_service import get_cached_cdn_url
+            cached_cdn_fast = get_cached_cdn_url(filename)
+            if cached_cdn_fast and cached_cdn_fast.startswith("https://iili.io/"):
+                from fastapi.responses import RedirectResponse
+                return RedirectResponse(cached_cdn_fast, status_code=302)
+        except Exception:
+            pass
+
+        # Fast-path #2: Check gallery_angle_map.json so gallery angles (#2-#9) self-heal to the EXACT angle (never Cover #1!)
+        try:
+            gmap_p = os.path.join("app/data", "gallery_angle_map.json")
+            if os.path.exists(gmap_p):
+                with open(gmap_p, "r", encoding="utf-8") as gf:
+                    gmap = json.load(gf)
+                g_info = gmap.get(filename) if isinstance(gmap, dict) else None
+                if isinstance(g_info, dict) and g_info.get("raw_url"):
+                    os.makedirs(os.path.dirname(file_path), exist_ok=True)
+                    with _COVER_HEAL_SEMAPHORE:
+                        if not g_info.get("use_template", True):
+                            from app.image_service import fetch_image_safe
+                            im_raw = fetch_image_safe(g_info["raw_url"])
+                            im_raw.convert("RGB").save(file_path, "JPEG", quality=92)
+                        else:
+                            from app.image_service import generate_cover
+                            generate_cover(
+                                g_info["raw_url"],
+                                file_path,
+                                brand=g_info.get("brand"),
+                                sku=g_info.get("sku", ""),
+                                badge_text=g_info.get("badge_text"),
+                                shop_name=g_info.get("shop_name", "MEGATOOL"),
+                                overwrite=True,
+                                template_type="standard",
+                                hd_scale=2
+                            )
+                    if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
+                        return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
+        except Exception as g_err:
+            print(f"Gallery angle self-heal error for {filename}:", g_err)
+
         # Self-Healing: Re-generate on demand if missing after container deploy/reboot
         db = _load_saved_covers_db()
         clean_target = f"/static/covers/{filename}"

@@ -1331,12 +1331,34 @@ def get_cached_cdn_url(filename: str):
             return cached_url
     return None
 
+def _upload_to_uguu(filename: str, img_bytes: bytes, timeout: int = 15):
+    """Fast fallback CDN (direct 200 image/jpeg, 3-hour lifetime — ideal for Shopee Mass Upload ingestion)."""
+    try:
+        r = requests.post(
+            'https://uguu.se/upload',
+            files={'files[]': (filename, io.BytesIO(img_bytes), 'image/jpeg')},
+            headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'},
+            timeout=timeout
+        )
+        if r.status_code == 200:
+            data = r.json()
+            files_list = data.get('files') or []
+            if files_list and isinstance(files_list[0], dict):
+                u = files_list[0].get('url', '')
+                if u and u.startswith('http'):
+                    return u
+        else:
+            print(f"uguu.se upload HTTP {r.status_code}: {r.text[:120]}")
+    except Exception as e:
+        print(f"uguu.se upload failed: {e}")
+    return None
+
 def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False):
     """
     Uploads image to Freeimage.host (Cloudflare-backed iili.io CDN)
-    with thread-safe persistent caching, automatic retries, and batch circuit breaker.
-    Shopee's crawler requires global Cloudflare-backed URLs with Access-Control-Allow-Origin: *
-    and max 2.0 MB per image.
+    with thread-safe persistent caching, automatic retries, batch circuit breaker,
+    and automatic fallback to uguu.se CDN during batch Shopee exports so Shopee
+    ALWAYS gets a fast, global external image URL (never ephemeral Render disk!).
     """
     global _CDN_FAIL_STREAK, _CDN_COOLDOWN_UNTIL
 
@@ -1356,66 +1378,72 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False):
                 if not cached_url.startswith('https://iili.io/njU'):
                     return cached_url
 
-    # Batch circuit breaker: if Freeimage.host is rate-limiting/down, avoid stalling 140 images x 25s
-    if fast_fail and time.time() < _CDN_COOLDOWN_UNTIL:
-        return None
-
     url = 'https://freeimage.host/api/1/upload'
     api_key = '6d207e02198a847aa98d0a2a901485a5'
-    req_timeout = 12 if fast_fail else 25
+    req_timeout = 15 if fast_fail else 25
+    cdn_headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'application/json'
+    }
 
-    # Ensure uploaded JPEG stays comfortably under Shopee's 2.0 MB hard limit & uploads fast
+    # Prepare bytes once: keep full 2400x2400 resolution, ensure comfortably under Shopee's 2.0 MB ceiling
     upload_bytes = None
     try:
-        if os.path.getsize(image_path) > 1_800_000:
+        if os.path.getsize(image_path) > 1_500_000:
             with Image.open(image_path) as im_opt:
                 buf = io.BytesIO()
-                im_opt.convert('RGB').save(buf, format='JPEG', quality=88, optimize=True)
+                im_opt.convert('RGB').save(buf, format='JPEG', quality=90, optimize=True)
                 upload_bytes = buf.getvalue()
+        else:
+            with open(image_path, 'rb') as f:
+                upload_bytes = f.read()
     except Exception:
-        upload_bytes = None
-
-    for attempt in range(max_retries):
         try:
-            if upload_bytes is not None:
-                files_payload = {'source': (cache_key, io.BytesIO(upload_bytes), 'image/jpeg')}
-                r = _IMG_HTTP_SESSION.post(
+            with open(image_path, 'rb') as f:
+                upload_bytes = f.read()
+        except Exception:
+            return None
+
+    # Tier 1: Freeimage.host (permanent Cloudflare iili.io) — skip if in batch cooldown
+    if not (fast_fail and time.time() < _CDN_COOLDOWN_UNTIL):
+        for attempt in range(max_retries):
+            try:
+                r = requests.post(
                     url,
                     data={'key': api_key, 'action': 'upload', 'format': 'json'},
-                    files=files_payload,
+                    files={'source': (cache_key, io.BytesIO(upload_bytes), 'image/jpeg')},
+                    headers=cdn_headers,
                     timeout=req_timeout
                 )
-            else:
-                with open(image_path, 'rb') as f:
-                    r = _IMG_HTTP_SESSION.post(
-                        url,
-                        data={'key': api_key, 'action': 'upload', 'format': 'json'},
-                        files={'source': f},
-                        timeout=req_timeout
-                    )
-            if r.status_code == 200:
-                data = r.json()
-                res_url = data.get('image', {}).get('url')
-                if res_url and 'iili.io' in res_url:
-                    _CDN_FAIL_STREAK = 0
-                    _CDN_COOLDOWN_UNTIL = 0.0
-                    _save_cdn_cache_threadsafe(cache_key, res_url)
-                    return res_url
+                if r.status_code == 200:
+                    data = r.json()
+                    res_url = data.get('image', {}).get('url')
+                    if res_url and 'iili.io' in res_url:
+                        _CDN_FAIL_STREAK = 0
+                        _CDN_COOLDOWN_UNTIL = 0.0
+                        _save_cdn_cache_threadsafe(cache_key, res_url)
+                        return res_url
+                    else:
+                        print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
                 else:
-                    print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
-            else:
-                print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
-        except Exception as e:
-            print(f"Freeimage upload attempt {attempt+1} failed:", e)
-        if attempt + 1 < max_retries:
-            time.sleep(1.2 * (attempt + 1))
+                    print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
+            except Exception as e:
+                print(f"Freeimage upload attempt {attempt+1} failed:", e)
+            if attempt + 1 < max_retries:
+                time.sleep(1.2 * (attempt + 1))
 
-    if fast_fail:
-        with _CACHE_LOCK:
-            _CDN_FAIL_STREAK += 1
-            if _CDN_FAIL_STREAK >= 4:
-                _CDN_COOLDOWN_UNTIL = time.time() + 45.0
-                print("[upload_to_cdn] Freeimage failed 4x in a row -> pausing CDN upload 45s (using Render fallback)")
+        if fast_fail:
+            with _CACHE_LOCK:
+                _CDN_FAIL_STREAK += 1
+                if _CDN_FAIL_STREAK >= 3:
+                    _CDN_COOLDOWN_UNTIL = time.time() + 60.0
+                    print("[upload_to_cdn] Freeimage failed 3x in a row -> switching batch to uguu.se CDN for 60s")
+
+    # Tier 2 (Batch Export Fallback): uguu.se fast global CDN (3h lifetime, NOT persisted to permanent cdn_cache)
+    if fast_fail and upload_bytes:
+        uguu_url = _upload_to_uguu(cache_key, upload_bytes, timeout=15)
+        if uguu_url:
+            return uguu_url
 
     return None
 

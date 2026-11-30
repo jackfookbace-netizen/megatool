@@ -27,6 +27,50 @@ for p in CANDIDATE_PATHS:
         break
 
 import concurrent.futures
+import threading
+
+_GALLERY_MAP_LOCK = threading.Lock()
+_GALLERY_MAP_BUFFER = {}
+
+def _record_gallery_angle(filename, sku, raw_url, use_template, brand, shop_name, badge_text=None):
+    if not filename or not raw_url:
+        return
+    with _GALLERY_MAP_LOCK:
+        _GALLERY_MAP_BUFFER[filename] = {
+            "sku": sku,
+            "raw_url": raw_url,
+            "use_template": bool(use_template),
+            "brand": brand,
+            "shop_name": shop_name,
+            "badge_text": badge_text,
+        }
+
+def _flush_gallery_angle_map():
+    with _GALLERY_MAP_LOCK:
+        if not _GALLERY_MAP_BUFFER:
+            return
+        updates = dict(_GALLERY_MAP_BUFFER)
+        _GALLERY_MAP_BUFFER.clear()
+    try:
+        from app.storage_service import save_json_store
+        gmap_p = os.path.join("app/data", "gallery_angle_map.json")
+        existing = {}
+        if os.path.exists(gmap_p):
+            try:
+                with open(gmap_p, "r", encoding="utf-8") as gf:
+                    d = json.load(gf)
+                    if isinstance(d, dict):
+                        existing = d
+            except Exception:
+                existing = {}
+        existing.update(updates)
+        # Keep most recent 2000 entries to stay lightweight in Neon
+        if len(existing) > 2000:
+            keys_keep = list(existing.keys())[-2000:]
+            existing = {k: existing[k] for k in keys_keep}
+        save_json_store("gallery_angle_map.json", existing)
+    except Exception as e:
+        print("Gallery angle map flush warning:", e)
 
 def clean_html(text):
     if not text:
@@ -133,6 +177,7 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
         url_hash = hashlib.md5(raw_img_url.encode('utf-8')).hexdigest()[:10]
         raw_filename = f"raw_{sku}_{url_hash}.jpg"
         local_raw_path = f"app/static/covers/{raw_filename}"
+        _record_gallery_angle(raw_filename, sku, raw_img_url, False, brand, shop_name, badge_text)
         # Instant Neon/memory CDN cache hit BEFORE downloading KTW image!
         cached_cdn = get_cached_cdn_url(raw_filename)
         if cached_cdn:
@@ -174,6 +219,7 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
     url_hash = hashlib.md5(f"{raw_img_url}_{brand}_{badge_text}_{shop_name}_standard".encode('utf-8')).hexdigest()[:10]
     local_img_path = f"app/static/covers/{sku}_{url_hash}.jpg"
     filename = f"{sku}_{url_hash}.jpg"
+    _record_gallery_angle(filename, sku, raw_img_url, True, brand, shop_name, badge_text)
 
     # Instant Neon/memory CDN cache hit BEFORE downloading KTW or running Pillow!
     cached_cdn = get_cached_cdn_url(filename)
@@ -802,11 +848,15 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
                 )
                 var_group_counter += 1
 
-    # Persist any newly uploaded CDN URLs to Neon PostgreSQL so re-exports stay instant & permanent
+    # Persist any newly uploaded CDN URLs & gallery angle map to Neon PostgreSQL
     try:
         flush_cdn_cache_to_db()
     except Exception as e_cdn:
         print("CDN cache DB flush warning:", e_cdn)
+    try:
+        _flush_gallery_angle_map()
+    except Exception as e_gm:
+        print("Gallery angle map flush warning:", e_gm)
 
     # Update sharedStrings counts
     total_ss = current_si_count + len(new_strings)
