@@ -4703,26 +4703,31 @@
                     this.attachError = null;
                     this.isManualSkuInput = !product;
                     if (product) {
-                        const cost = (product.price && product.price.value) ? product.price.value : (product.cost_price || 0);
+                        const sku = product.sku || product.code || '';
+                        const listed = (this.listedProducts || []).find(i => i.sku === sku);
+                        const inCart = (this.selectedItems || []).find(i => i.sku === sku);
+                        const cost = (product.price && product.price.value) ? product.price.value : (product.cost_price || (listed && listed.cost_price) || 0);
                         const rawPrice = (typeof product.price === 'number' || (typeof product.price === 'string' && !isNaN(product.price) && product.price !== '')) ? parseFloat(product.price) : 0;
-                        const initialPrice = rawPrice > 0 ? rawPrice : (this.getSuggestedPrice(product) || cost);
+                        const listedPrice = (listed && parseFloat(listed.price) > 0) ? parseFloat(listed.price) : 0;
+                        const cartPrice = (inCart && parseFloat(inCart.price) > 0) ? parseFloat(inCart.price) : 0;
+                        const initialPrice = rawPrice > 0 ? rawPrice : (listedPrice > 0 ? listedPrice : (cartPrice > 0 ? cartPrice : (this.getSuggestedPrice(product) || cost)));
                         
-                        let currentUrl = product.shopee_url || '';
+                        let currentUrl = product.shopee_url || (listed && listed.shopee_url) || '';
                         if (currentUrl === 'https://shopee.co.th' || currentUrl === 'https://shopee.co.th/') {
                             currentUrl = '';
                         }
 
                         this.attachForm = {
-                            sku: product.sku || product.code || '',
+                            sku: sku,
                             shopee_url: currentUrl,
-                            variation_name: product.variation_name || '',
-                            ktw_name: product.ktw_name || product.name || '',
-                            name: this.resolveShopeeSeoTitle(product, product.shopee_title),
+                            variation_name: product.variation_name || (listed && listed.variation_name) || '',
+                            ktw_name: product.ktw_name || product.name || (listed && listed.ktw_name) || '',
+                            name: this.resolveShopeeSeoTitle(product, product.shopee_title || (listed && listed.name)),
                             recommended_seo_title: this.getRecommendedSeoTitle(product),
-                            brand: product.brand || product.manufacturer || '',
+                            brand: product.brand || product.manufacturer || (listed && listed.brand) || '',
                             cost_price: cost,
                             price: Math.round(initialPrice),
-                            image_url: product.image || product.image_url || ''
+                            image_url: product.image || product.image_url || (listed && listed.image_url) || ''
                         };
                     } else {
                         this.attachForm = {
@@ -4768,6 +4773,14 @@
                         if (res.ok && data.success) {
                             if (this.attachForm.sku && this.attachForm.name) {
                                 this.saveCustomTitleLocalBackup(this.attachForm.sku, this.attachForm.name);
+                            }
+                            const savedPrice = parseFloat(this.attachForm.price);
+                            if (this.attachForm.sku && !isNaN(savedPrice) && savedPrice > 0) {
+                                const cartItem = (this.selectedItems || []).find(i => i.sku === this.attachForm.sku);
+                                if (cartItem && cartItem.price !== savedPrice) {
+                                    cartItem.price = savedPrice;
+                                    this.saveCartToStorage();
+                                }
                             }
                             this.showAttachModal = false;
                             await this.fetchListed();
