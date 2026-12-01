@@ -1606,6 +1606,22 @@ def api_export_progress(task_id: str):
     return task
 
 @app.get("/api/download-export/latest")
+def api_download_latest_export_landing():
+    """Returns a harmless HTML page so embedded webviews stuck on /latest never loop-download attachments."""
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(
+        """<!doctype html><html lang="th"><head><meta charset="utf-8"><title>Shopee Export</title></head>
+        <body style="font-family:sans-serif;background:#111;color:#eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+          <div style="text-align:center;max-width:420px;padding:24px;border:1px solid #333;border-radius:12px;background:#1a1a1a">
+            <h3 style="margin-top:0;color:#4ade80">หยุดการดาวน์โหลดซ้ำเรียบร้อยแล้ว</h3>
+            <p style="color:#aaa;font-size:14px">ลิงก์นี้ถูกปิดการดาวน์โหลดอัตโนมัติแล้ว คุณสามารถปิดแผงนี้ได้เลย หรือกดดาวน์โหลดแบบครั้งเดียวจากปุ่มด้านล่าง</p>
+            <a href="/api/download-export/latest-file" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#f97316;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold">ดาวน์โหลดไฟล์ล่าสุด (1 ครั้ง)</a>
+          </div>
+        </body></html>""",
+        status_code=200
+    )
+
+@app.get("/api/download-export/latest-file")
 def api_download_latest_export():
     """Downloads the most recently generated Shopee Excel directly from Neon-backed last_shopee_export.json."""
     try:

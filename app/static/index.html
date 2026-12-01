@@ -8272,7 +8272,7 @@ toggleListedSort(field) {
                                             if (pData.status === 'completed') {
                                                 pollFinished = true;
                                                 this._exportPollTimer = null;
-                                                this.downloadUrl = pData.download_url || '/api/download-export/latest';
+                                                this.downloadUrl = pData.download_url || '/api/download-export/latest-file';
                                                 this.exporting = false;
                                                 this.$nextTick(() => lucide.createIcons());
                                                 if (this._lastAutoDownloadedTaskId !== taskId) {
