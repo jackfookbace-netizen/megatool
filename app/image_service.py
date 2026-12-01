@@ -1353,7 +1353,7 @@ def _upload_to_uguu(filename: str, img_bytes: bytes, timeout: int = 15):
         print(f"uguu.se upload failed: {e}")
     return None
 
-def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False):
+def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeout_override=None):
     """
     Uploads image to Freeimage.host (Cloudflare-backed iili.io CDN)
     with thread-safe persistent caching, automatic retries, batch circuit breaker,
@@ -1380,7 +1380,7 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False):
 
     url = 'https://freeimage.host/api/1/upload'
     api_key = '6d207e02198a847aa98d0a2a901485a5'
-    req_timeout = 15 if fast_fail else 25
+    req_timeout = timeout_override if timeout_override is not None else (15 if fast_fail else 25)
     cdn_headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': 'application/json'
@@ -2324,14 +2324,15 @@ def extract_model_label(name, sku, detail=None):
     norm_name = clean_name.replace('สวิทซ์', 'สวิทช์').replace('สวิตซ์', 'สวิทช์').replace('สวิตช์', 'สวิทช์')
     
     summary = (detail.get('summary') if detail else '') or ''
+    desc_text = (detail.get('description') if detail else '') or ''
     keywords = (detail.get('keywords') if detail else []) or []
     
     UNIT_WORDS = {'MM', 'CM', 'M', 'KG', 'G', 'W', 'V', 'HP', 'L', 'BAR', 'PSI', 'PC', 'PCS', 'SET', 'INCH', 'ใหม่'}
 
     model_code = None
 
-    # 1. Check summary / name for explicit 'รุ่น ...'
-    for src in [name, summary]:
+    # 1. Check name / summary / description for explicit 'รุ่น ...'
+    for src in [name, summary, desc_text]:
         if not src:
             continue
         m_explicit = re.search(r'(?:รุ่น|โมเดล|Model)\s*[:\-]?\s*([A-Za-z0-9\+]+(?:[\-\.\_\+\/][A-Za-z0-9\+]+)*(?:\s+[A-Za-z0-9\+]+)?)', src, re.IGNORECASE)
@@ -2369,16 +2370,15 @@ def extract_model_label(name, sku, detail=None):
                     break
 
     if not model_code and sku:
-        # 5. Check SKU suffix if it is alphanumeric (e.g. D021-DSM23100B -> DSM23-100B, P011-WARRIOR90 -> WARRIOR-90)
-        sku_parts = sku.split('-')
-        if len(sku_parts) >= 2:
-            sku_suffix = sku_parts[-1].strip()
-            if re.search(r'[A-Za-z]', sku_suffix) and re.search(r'[0-9]', sku_suffix):
-                m_dsm = re.match(r'^([A-Za-z]+\d+)(\d{3}[A-Za-z]*)$', sku_suffix)
-                if m_dsm:
-                    model_code = f'{m_dsm.group(1)}-{m_dsm.group(2)}'
-                else:
-                    model_code = sku_suffix
+        # 5. Strip supplier prefix from SKU so multi-hyphen models stay intact (e.g. DC-DSM21-100 -> DSM21-100, P651-PRH-268001 -> PRH-268001)
+        s_clean = re.sub(r'^(?:KT-[A-Z]\d{2,4}-|[A-Z]{1,3}\d{2,4}-|DC-|MT-|MK-)', '', sku.strip().upper())
+        s_clean = re.sub(r'_[A-Z0-9]{1,2}$', '', s_clean).strip('-_ ')
+        if len(s_clean) >= 3 and re.search(r'[A-Z]', s_clean) and re.search(r'[0-9]', s_clean):
+            m_dsm = re.match(r'^([A-Z]+\d+)(\d{3}[A-Z]*)$', s_clean)
+            if m_dsm and '-' not in s_clean:
+                model_code = f'{m_dsm.group(1)}-{m_dsm.group(2)}'
+            else:
+                model_code = s_clean
 
     if not model_code:
         words = norm_name.split()
@@ -3582,6 +3582,13 @@ def get_auto_cover_defaults(sku, detail=None, shop_name="MEGATOOL"):
         if saved_cat and is_stale_truncated_category(saved_cat, custom_saved.get("custom_model") or model_code):
             custom_saved["custom_category"] = category_title
             changed_saved = True
+        saved_mod = (custom_saved.get("custom_model") or "").strip()
+        # Auto-heal stale Thai product-type model badges (e.g. 'รุ่น เครื่องเจียร์4"') when real alphanumeric model exists (e.g. 'DSM21-100')
+        if saved_mod and re.search(r'[A-Za-z]', model_code) and re.search(r'\d', model_code):
+            sm_body = re.sub(r'^รุ่น\s*', '', saved_mod).strip()
+            if re.search(r'[\u0E00-\u0E7F]', sm_body) and not re.search(r'[A-Za-z]', sm_body):
+                custom_saved["custom_model"] = model_name
+                changed_saved = True
         _ = changed_saved
 
     return {

@@ -1349,13 +1349,24 @@ def api_preview_cover(req: PreviewRequest):
         t_stamp = int(time.time())
         preview_url = f"/static/covers/{output_filename}?t={t_stamp}"
 
+        # Free Pillow working buffers immediately to prevent 512MB RAM pressure / 503 on Render
+        try:
+            import gc
+            from app.image_service import _HERO_PRODUCT_CACHE, _RAW_IMG_CACHE
+            _HERO_PRODUCT_CACHE.clear()
+            _RAW_IMG_CACHE.clear()
+            gc.collect()
+        except Exception:
+            pass
+
         # Auto-register newly generated cover into saved_covers.json ONLY if auto_spec cover
         cdn_uploaded = None
         if tmpl_type == "auto_spec":
-            # Upload synchronously (~1s) to permanent Cloudflare iili.io CDN so covers NEVER break after Render restarts/sleeps!
+            # Fast 8s sync CDN upload so preview NEVER stalls past Render's HTTP timeout (no more 503!).
+            # If Freeimage takes >8s, fall back immediately to local cover + background CDN retry.
             try:
                 from app.image_service import upload_to_cdn
-                cdn_res = upload_to_cdn(output_path, max_retries=2, force=True)
+                cdn_res = upload_to_cdn(output_path, max_retries=1, force=True, timeout_override=8)
                 if cdn_res and cdn_res.startswith("http"):
                     cdn_uploaded = cdn_res
             except Exception as ue:
