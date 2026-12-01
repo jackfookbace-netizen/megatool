@@ -8253,46 +8253,70 @@ toggleListedSort(field) {
                             const data = await res.json();
                             if (data.task_id) {
                                 const taskId = data.task_id;
+                                if (this._exportPollTimer) {
+                                    clearTimeout(this._exportPollTimer);
+                                    this._exportPollTimer = null;
+                                }
                                 let pollMisses = 0;
-                                const pollInterval = setInterval(async () => {
+                                let pollFinished = false;
+                                const pollOnce = async () => {
+                                    if (pollFinished) return;
                                     try {
                                         const pRes = await fetch(`/api/export-progress/${taskId}`, { headers: this.getHeaders() });
+                                        if (pollFinished) return;
                                         if (pRes.ok) {
                                             pollMisses = 0;
                                             const pData = await pRes.json();
+                                            if (pollFinished) return;
                                             this.exportProgress = pData;
                                             if (pData.status === 'completed') {
-                                                clearInterval(pollInterval);
+                                                pollFinished = true;
+                                                this._exportPollTimer = null;
                                                 this.downloadUrl = pData.download_url || '/api/download-export/latest';
                                                 this.exporting = false;
                                                 this.$nextTick(() => lucide.createIcons());
-                                                this.downloadExportedExcel();
+                                                if (this._lastAutoDownloadedTaskId !== taskId) {
+                                                    this._lastAutoDownloadedTaskId = taskId;
+                                                    this.downloadExportedExcel();
+                                                }
+                                                return;
                                             } else if (pData.status === 'error') {
-                                                clearInterval(pollInterval);
+                                                pollFinished = true;
+                                                this._exportPollTimer = null;
                                                 this.exporting = false;
                                                 alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + (pData.message || 'Unknown error'));
                                                 this.$nextTick(() => lucide.createIcons());
+                                                return;
                                             }
                                         } else {
                                             pollMisses += 1;
                                             if (pRes.status === 404 || pollMisses >= 6) {
-                                                clearInterval(pollInterval);
+                                                pollFinished = true;
+                                                this._exportPollTimer = null;
                                                 this.exporting = false;
                                                 alert('เซิร์ฟเวอร์รีสตาร์ตหรือหมดเวลาระหว่างสร้างไฟล์ (HTTP ' + pRes.status + ') กรุณากด "สร้างไฟล์ Excel ยิง Shopee" ใหม่อีกครั้งครับ');
                                                 this.$nextTick(() => lucide.createIcons());
+                                                return;
                                             }
                                         }
                                     } catch (err) {
+                                        if (pollFinished) return;
                                         pollMisses += 1;
                                         console.error('Polling error:', err);
                                         if (pollMisses >= 8) {
-                                            clearInterval(pollInterval);
+                                            pollFinished = true;
+                                            this._exportPollTimer = null;
                                             this.exporting = false;
                                             alert('การเชื่อมต่อขัดข้องระหว่างสร้างไฟล์ กรุณาลองกดใหม่อีกครั้งครับ');
                                             this.$nextTick(() => lucide.createIcons());
+                                            return;
                                         }
                                     }
-                                }, 1200);
+                                    if (!pollFinished) {
+                                        this._exportPollTimer = setTimeout(pollOnce, 1500);
+                                    }
+                                };
+                                this._exportPollTimer = setTimeout(pollOnce, 1200);
                                 return;
                             } else if (data.download_url) {
                                 this.downloadUrl = data.download_url;
