@@ -6958,7 +6958,12 @@ toggleListedSort(field) {
                                     }
                                     if (c.custom_trust_s1) this.customTrustS1 = c.custom_trust_s1;
                                     if (c.custom_trust_s2) this.customTrustS2 = c.custom_trust_s2;
-                                    if (c.shopee_title) this.itemShopeeTitle = c.shopee_title;
+                                    // Never overwrite a current cart/edited SEO title with a stale cover_customizations title
+                                    const curCartTitle = (cartItem && cartItem.shopee_title || '').trim();
+                                    const curRawName = (p.ktw_name || p.name || '').trim();
+                                    if (c.shopee_title && (!curCartTitle || curCartTitle === curRawName) && (!this.itemShopeeTitle || this.itemShopeeTitle === curRawName)) {
+                                        this.itemShopeeTitle = c.shopee_title;
+                                    }
                                     if (Array.isArray(c.unframed_images)) this.unframedUrls = [...c.unframed_images];
                                     if (c.cover_mode) this.coverMode = c.cover_mode;
                                     if (c.template_type) this.coverTemplateType = c.template_type;
@@ -7076,7 +7081,13 @@ toggleListedSort(field) {
                             // Fill trust card lines if empty
                             if (serverSaved?.custom_trust_s1 && !this.customTrustS1) this.customTrustS1 = serverSaved.custom_trust_s1;
                             if (serverSaved?.custom_trust_s2 && !this.customTrustS2) this.customTrustS2 = serverSaved.custom_trust_s2;
-                            if (dData.saved_shopee_title) {
+                            const curCartT = (cartItem && cartItem.shopee_title || '').trim();
+                            const curRawT = (p.ktw_name || p.name || '').trim();
+                            const hasCurrentCartSeo = Boolean(curCartT && curCartT !== curRawT);
+                            if (hasCurrentCartSeo) {
+                                // Respect the cart item's current SEO title (e.g. newly updated SEO v3 or manual user edit)
+                                this.itemShopeeTitle = curCartT;
+                            } else if (dData.saved_shopee_title) {
                                 this.itemShopeeTitle = dData.saved_shopee_title;
                                 if (cartItem) cartItem.shopee_title = dData.saved_shopee_title;
                             } else if (serverSaved?.shopee_title && (!this.itemShopeeTitle || this.itemShopeeTitle === p.name)) {
@@ -7578,7 +7589,8 @@ toggleListedSort(field) {
                         }
                         if (sp.custom_trust_s1) this.customTrustS1 = sp.custom_trust_s1;
                         if (sp.custom_trust_s2) this.customTrustS2 = sp.custom_trust_s2;
-                        if (sp.shopee_title) this.itemShopeeTitle = sp.shopee_title;
+                        // Do NOT overwrite the product's current SEO title when clicking/switching saved cover thumbnails
+                        if (sp.shopee_title && !this.itemShopeeTitle) this.itemShopeeTitle = sp.shopee_title;
                     }
                     
                     // Synchronously update cart item if product is in cart
