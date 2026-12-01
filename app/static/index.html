@@ -6063,7 +6063,7 @@ toggleListedSort(field) {
                     return candidate.trim();
                 },
 
-                buildShopeeSeoTitle(brand, rawName, sku = '', isVariationGroup = false, warranty = '') {
+                buildShopeeSeoTitle(brand, rawName, sku = '', isVariationGroup = false, warranty = '', description = '') {
                     brand = (brand || '').trim();
                     if (brand.toUpperCase() === 'KTW' || brand.toUpperCase() === 'OTHER') brand = '';
                     let clean = (rawName || '').trim();
@@ -6164,7 +6164,40 @@ toggleListedSort(field) {
                         { triggers: ['ประแจ', 'ชุดบล็อก', 'ลูกบล็อก', 'ด้ามฟรี'], keywords: ['เหล็ก CR-V', 'เครื่องมือช่าง'] }
                     ];
 
-                    const addedKw = [];
+                    const descSpecs = [];
+                    if (description) {
+                        const dStr = String(description);
+                        if (['เชื่อม', 'arc', 'mig', 'tig', 'igbt'].some(k => cleanLower.includes(k))) {
+                            const mAmp = dStr.match(/(\d{2,3}\s*[-–]\s*\d{2,3})\s*(?:แอมป์|A\b)/i);
+                            if (mAmp && !cleanLower.replace(/\s+/g, '').includes(mAmp[1].replace(/\s+/g, ''))) {
+                                descSpecs.push(`${mAmp[1].replace(/\s+/g, '')} แอมป์`);
+                            }
+                            if (/lift[\s\-]*tig/i.test(dStr) && !cleanLower.includes('lift tig')) {
+                                descSpecs.push('Lift TIG');
+                            }
+                        }
+                        if (['ฉีดน้ำ', 'อัดฉีด'].some(k => cleanLower.includes(k))) {
+                            if (!/\d+\s*(?:w|วัตต์)/i.test(cleanLower)) {
+                                const mW = dStr.match(/(\d{3,4})\s*(?:วัตต์|W\b)/i);
+                                if (mW) descSpecs.push(`${mW[1]} วัตต์`);
+                            }
+                            if (!/\d+\s*(?:bar|บาร์)/i.test(cleanLower)) {
+                                const mB = dStr.match(/(\d{2,3})\s*(?:บาร์|bar\b)/i);
+                                if (mB) descSpecs.push(`แรงดัน ${mB[1]} บาร์`);
+                            }
+                            const mH = dStr.match(/สาย(?:อัดฉีด|ฉีดน้ำ)?(?:ยาว)?\s*[:：]?\s*(\d{1,2})\s*(?:เมตร|ม\.)/);
+                            if (mH && !cleanLower.includes('สายยาว')) descSpecs.push(`สายยาว ${mH[1]} ม.`);
+                        }
+                        if (cleanLower.includes('โรตารี่') && /sds[\s\-]*plus/i.test(dStr) && !cleanLower.includes('sds')) {
+                            descSpecs.push('SDS Plus');
+                        }
+                        if ((cleanLower.includes('จารบี') || cleanLower.includes('จาระบี'))) {
+                            const mT = dStr.match(/(\d{3})\s*°?\s*C/);
+                            if (mT && !cleanLower.includes(mT[1])) descSpecs.push(`ทนร้อน ${mT[1]}°C`);
+                        }
+                    }
+
+                    const addedKw = [...descSpecs];
                     for (const r of rules) {
                         if (isSpecialDrill && r.keywords[0] === 'สว่านไฟฟ้า') continue;
                         if (r.triggers.some(tr => cleanLower.includes(tr.toLowerCase()))) {
@@ -6175,7 +6208,7 @@ toggleListedSort(field) {
                             }
                         }
                     }
-                    if ((cleanLower.includes('arc210') || cleanLower.includes('arc200')) && !cleanLower.includes('lift tig')) {
+                    if ((cleanLower.includes('arc210') || cleanLower.includes('arc200')) && !cleanLower.includes('lift tig') && !addedKw.some(k => k.toLowerCase() === 'lift tig')) {
                         addedKw.push('Lift TIG');
                     }
 
@@ -6228,7 +6261,8 @@ toggleListedSort(field) {
                     }
                     const rawName = item.ktw_name || item.name || item.sku || '';
                     const brand = item.brand || item.manufacturer || '';
-                    return this.buildShopeeSeoTitle(brand, rawName, item.sku || '', false, item.warrenty || item.warranty || '');
+                    const desc = item.description || (this.coverKtwDetail && this.coverKtwDetail.sku === item.sku ? (this.coverKtwDetail.description || '') : '');
+                    return this.buildShopeeSeoTitle(brand, rawName, item.sku || '', false, item.warrenty || item.warranty || '', desc);
                 },
 
                 resolveShopeeSeoTitle(item, currentTitle) {
@@ -7081,6 +7115,10 @@ toggleListedSort(field) {
                             // Fill trust card lines if empty
                             if (serverSaved?.custom_trust_s1 && !this.customTrustS1) this.customTrustS1 = serverSaved.custom_trust_s1;
                             if (serverSaved?.custom_trust_s2 && !this.customTrustS2) this.customTrustS2 = serverSaved.custom_trust_s2;
+                            if (dData.recommended_seo_title) {
+                                if (this.activePreviewItem) this.activePreviewItem.recommended_seo_title = dData.recommended_seo_title;
+                                if (cartItem) cartItem.recommended_seo_title = dData.recommended_seo_title;
+                            }
                             const curCartT = (cartItem && cartItem.shopee_title || '').trim();
                             const curRawT = (p.ktw_name || p.name || '').trim();
                             const hasCurrentCartSeo = Boolean(curCartT && curCartT !== curRawT);

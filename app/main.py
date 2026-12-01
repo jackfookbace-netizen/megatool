@@ -1184,9 +1184,14 @@ def api_cover_spec_defaults(sku: str, shop_name: Optional[str] = "MEGATOOL"):
         if saved_t:
             defaults["saved_shopee_title"] = saved_t
         ktw_raw = defaults.get("ktw_raw") or {}
-        b_name = clean_brand_name(ktw_raw.get("manufacturer"), sku)
-        r_name = ktw_raw.get("name") or sku
-        defaults["recommended_seo_title"] = build_shopee_seo_title(b_name, r_name, sku, is_variation_group=False)
+        det_live = get_product_detail(sku) or {}
+        b_name = clean_brand_name(det_live.get("manufacturer") or ktw_raw.get("brand") or ktw_raw.get("manufacturer"), sku)
+        r_name = det_live.get("name") or ktw_raw.get("name") or sku
+        war_val = (det_live.get("warrenty") or "").strip()
+        desc_val = det_live.get("description") or ktw_raw.get("description") or ""
+        defaults["recommended_seo_title"] = build_shopee_seo_title(
+            b_name, r_name, sku, is_variation_group=False, warranty=war_val, description=desc_val
+        )
         return defaults
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
