@@ -2224,8 +2224,8 @@
                                       x-text="(itemShopeeTitle?.length || 0) + ' / 120'"></span>
                             </div>
                             <button type="button"
-                                    @click="itemShopeeTitle = getRecommendedSeoTitle(activePreviewItem); if (activePreviewItem) activePreviewItem.shopee_title = itemShopeeTitle; syncActiveItemShopeeTitle()"
-                                    title="ดึงชื่อ SEO ที่ระบบแนะนำตั้งต้นมาใช้"
+                                    @click="applyRecommendedSeoForPreview()"
+                                    title="ดึงชื่อ SEO แนะนำสูตรเต็ม (พร้อมสเปกจริงจาก KTW) มาใช้"
                                     class="shrink-0 px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors cursor-pointer">
                                 ✨ SEO แนะนำ
                             </button>
@@ -3371,8 +3371,8 @@
                                                        class="flex-1 px-3 py-1.5 border border-slate-200 rounded-xl bg-white text-slate-800 text-xs font-medium outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 shadow-2xs">
                                                 <div class="flex items-center space-x-1.5 shrink-0">
                                                     <button type="button"
-                                                            @click="batch.item.shopee_title = getRecommendedSeoTitle(batch.item); saveCartToStorage(); saveItemShopeeTitle(batch.item)"
-                                                            title="ดึงชื่อ SEO ที่ระบบแนะนำตั้งต้นมาใช้"
+                                                            @click="applyRecommendedSeoForItem(batch.item)"
+                                                            title="ดึงชื่อ SEO แนะนำสูตรเต็ม (พร้อมสเปกจริงจาก KTW) มาใช้"
                                                             class="px-2 py-1 rounded-lg text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 cursor-pointer">
                                                         ✨ SEO แนะนำ
                                                     </button>
@@ -6252,6 +6252,48 @@ toggleListedSort(field) {
                         if (title.length > 120) title = title.substring(0, 117) + '...';
                     }
                     return title.replace(/\s+/g, ' ').trim();
+                },
+
+                async applyRecommendedSeoForItem(item) {
+                    if (!item) return;
+                    const sku = (item.sku || item.code || '').trim();
+                    let bestTitle = this.getRecommendedSeoTitle(item);
+                    if (sku) {
+                        try {
+                            const r = await fetch(`/api/seo-title/${encodeURIComponent(sku)}`);
+                            if (r.ok) {
+                                const d = await r.json();
+                                if (d && d.recommended_seo_title) {
+                                    bestTitle = d.recommended_seo_title;
+                                    item.recommended_seo_title = bestTitle;
+                                }
+                            }
+                        } catch (e) {}
+                    }
+                    item.shopee_title = bestTitle;
+                    this.saveCartToStorage();
+                    this.saveItemShopeeTitle(item);
+                },
+
+                async applyRecommendedSeoForPreview() {
+                    if (!this.activePreviewItem) return;
+                    const sku = (this.activePreviewItem.sku || this.activePreviewItem.code || '').trim();
+                    let bestTitle = this.getRecommendedSeoTitle(this.activePreviewItem);
+                    if (sku) {
+                        try {
+                            const r = await fetch(`/api/seo-title/${encodeURIComponent(sku)}`);
+                            if (r.ok) {
+                                const d = await r.json();
+                                if (d && d.recommended_seo_title) {
+                                    bestTitle = d.recommended_seo_title;
+                                    this.activePreviewItem.recommended_seo_title = bestTitle;
+                                }
+                            }
+                        } catch (e) {}
+                    }
+                    this.itemShopeeTitle = bestTitle;
+                    this.activePreviewItem.shopee_title = bestTitle;
+                    this.syncActiveItemShopeeTitle();
                 },
 
                 getRecommendedSeoTitle(item) {

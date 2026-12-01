@@ -1173,6 +1173,19 @@ class PreviewRequest(BaseModel):
     custom_trust_s1: Optional[str] = None
     custom_trust_s2: Optional[str] = None
 
+@app.get("/api/seo-title/{sku}")
+def api_get_recommended_seo_title(sku: str):
+    """Returns the full Top-Seller SEO v3 title using live KTW brand, name, warranty, and description specs."""
+    from app.seo_service import build_shopee_seo_title
+    from app.ktw_service import get_product_detail, clean_brand_name
+    det = get_product_detail(sku) or {}
+    brand = clean_brand_name(det.get("manufacturer"), sku)
+    raw_name = (det.get("name") or sku).strip()
+    war = (det.get("warrenty") or "").strip()
+    desc = det.get("description") or ""
+    title = build_shopee_seo_title(brand, raw_name, sku=sku, is_variation_group=False, warranty=war, description=desc)
+    return {"success": True, "sku": sku, "recommended_seo_title": title}
+
 @app.get("/api/cover-spec-defaults/{sku}")
 def api_cover_spec_defaults(sku: str, shop_name: Optional[str] = "MEGATOOL"):
     try:
