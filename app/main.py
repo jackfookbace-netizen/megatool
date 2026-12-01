@@ -734,6 +734,65 @@ def api_save_cart(req: SaveCartRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+class RefreshCartSeoRequest(BaseModel):
+    shop_id: Optional[str] = "shop_1"
+
+@app.post("/api/cart/refresh-seo-titles")
+def api_refresh_cart_seo_titles(req: RefreshCartSeoRequest):
+    """Regenerates Top-Seller Shopee SEO titles for all items in the cart (1-Click) without touching images or prices."""
+    from app.seo_service import build_shopee_seo_title
+    from app.ktw_service import prefetch_product_details, get_product_detail, clean_brand_name
+    cart_file = "app/data/cart.json"
+    sid = req.shop_id or "shop_1"
+    cdata = {}
+    if os.path.exists(cart_file):
+        try:
+            with open(cart_file, "r", encoding="utf-8") as f:
+                cdata = json.load(f)
+        except Exception:
+            cdata = {}
+    items = cdata.get(sid, []) if isinstance(cdata, dict) else []
+    if not items:
+        return {"success": True, "updated": 0, "titles": {}}
+
+    skus = [str(it.get("sku") or "").strip() for it in items if isinstance(it, dict) and it.get("sku")]
+    try:
+        prefetch_product_details(skus)
+    except Exception:
+        pass
+
+    titles_map = {}
+    updated = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        sku = str(it.get("sku") or "").strip()
+        if not sku:
+            continue
+        det = get_product_detail(sku) or {}
+        brand = clean_brand_name(det.get("manufacturer") or it.get("brand"), sku)
+        raw_name = (det.get("name") or it.get("ktw_name") or it.get("name") or sku).strip()
+        war = (det.get("warrenty") or "").strip()
+        new_seo = build_shopee_seo_title(brand, raw_name, sku=sku, is_variation_group=False, warranty=war)
+        it["shopee_title"] = new_seo
+        it["recommended_seo_title"] = new_seo
+        if raw_name and not it.get("ktw_name"):
+            it["ktw_name"] = raw_name
+        titles_map[sku] = new_seo
+        updated += 1
+        try:
+            save_custom_shopee_title(sku, new_seo, source="batch_seo_v2")
+        except Exception:
+            pass
+
+    cdata[sid] = items
+    try:
+        save_json_store("cart.json", cdata)
+    except Exception as e:
+        print("[cart-seo-refresh] save cart error:", e)
+
+    return {"success": True, "updated": updated, "titles": titles_map}
+
 class SyncCartCostsRequest(BaseModel):
     shop_id: Optional[str] = "shop_1"
     skus: Optional[List[str]] = None

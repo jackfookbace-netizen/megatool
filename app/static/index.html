@@ -2944,6 +2944,21 @@
                     </div>
                     
                     <div class="flex items-center space-x-2">
+                        <!-- Batch Top-Seller SEO Title Refresh (1-Click, never touches images!) -->
+                        <button type="button" x-show="selectedItems.length > 0"
+                                @click="batchRefreshCartSeoTitles()"
+                                :disabled="batchRefreshingSeo"
+                                :class="batchSeoDoneMsg ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500'"
+                                class="px-3 py-1.5 rounded-xl text-white text-xs font-bold shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer disabled:opacity-70"
+                                title="อัปเดตชื่อสินค้า SEO สูตรขายดี (แบรนด์+รุ่น+คำอ่านไทย+ประกันศูนย์) ให้ทั้งตะกร้าในคลิกเดียว โดยไม่กระทบกับรูปที่แต่งไว้">
+                            <span x-show="!batchRefreshingSeo && !batchSeoDoneMsg">✨ อัปเดต SEO ทั้งตะกร้า</span>
+                            <span x-show="!batchRefreshingSeo && batchSeoDoneMsg" x-text="batchSeoDoneMsg"></span>
+                            <span x-show="batchRefreshingSeo" class="flex items-center space-x-1">
+                                <span class="animate-spin">⏳</span>
+                                <span>กำลังอัปเดต SEO...</span>
+                            </span>
+                        </button>
+
                         <!-- Batch Auto-Spec (1-Click) -->
                         <button type="button" x-show="selectedItems.length > 0"
                                 @click="batchAutoSpecCart()"
@@ -3752,6 +3767,8 @@
                 batchGeneratingAutoSpec: false,
                 batchAutoSpecProgress: '',
                 batchAutoSpecDoneMsg: '',
+                batchRefreshingSeo: false,
+                batchSeoDoneMsg: '',
                 customUseTemplate: true,
                 coverTemplateType: 'auto_spec',
                 coverMode: 'custom',
@@ -5084,6 +5101,61 @@ toggleListedSort(field) {
                     }
                 },
 
+                async batchRefreshCartSeoTitles() {
+                    if (this.batchRefreshingSeo || this.selectedItems.length === 0) return;
+                    if (!confirm(`อัปเดตชื่อสินค้า SEO สูตรขายดี (แบรนด์ + รุ่น + คำอ่านไทย + ประกันศูนย์) ให้ทั้ง ${this.selectedItems.length} รายการในตะกร้า?\n\n* แก้เฉพาะชื่อสินค้าเท่านั้น ไม่กระทบกับรูปปก รูปมุมอื่นๆ หรือราคาที่ตั้งไว้เลยครับ`)) {
+                        return;
+                    }
+                    this.batchRefreshingSeo = true;
+                    this.batchSeoDoneMsg = '';
+                    const shopId = this.activeShopId || 'shop_1';
+                    try {
+                        // Flush current cart first so backend has exact items
+                        await this._flushCartToServer();
+                        const res = await fetch('/api/cart/refresh-seo-titles', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                            body: JSON.stringify({ shop_id: shopId })
+                        });
+                        if (res.ok) {
+                            const data = await res.json();
+                            const titles = data.titles || {};
+                            let cnt = 0;
+                            this.selectedItems.forEach(it => {
+                                if (it && it.sku && titles[it.sku]) {
+                                    it.shopee_title = titles[it.sku];
+                                    it.recommended_seo_title = titles[it.sku];
+                                    cnt += 1;
+                                }
+                            });
+                            this.saveCartToStorage();
+                            this.batchSeoDoneMsg = `✅ อัปเดต SEO ${cnt || data.updated || 0} ตัวแล้ว`;
+                            setTimeout(() => { this.batchSeoDoneMsg = ''; }, 6000);
+                        } else {
+                            // Local fallback using upgraded JS formula
+                            let cnt = 0;
+                            this.selectedItems.forEach(it => {
+                                if (it && it.sku) {
+                                    const rawN = it.ktw_name || it.name || it.sku;
+                                    const newT = this.buildShopeeSeoTitle(it.brand || '', rawN, it.sku, false, it.warrenty || it.warranty || '');
+                                    it.shopee_title = newT;
+                                    it.recommended_seo_title = newT;
+                                    cnt += 1;
+                                }
+                            });
+                            this.saveCartToStorage();
+                            this.batchSeoDoneMsg = `✅ อัปเดต SEO ${cnt} ตัวแล้ว`;
+                            setTimeout(() => { this.batchSeoDoneMsg = ''; }, 6000);
+                        }
+                    } catch (e) {
+                        console.error('batchRefreshCartSeoTitles error:', e);
+                        alert('เกิดข้อผิดพลาดในการอัปเดตชื่อ SEO: ' + e);
+                    } finally {
+                        this.batchRefreshingSeo = false;
+                        this.$nextTick(() => lucide.createIcons());
+                    }
+                },
+
                 async batchAutoSpecCart() {
                     if (this.batchGeneratingAutoSpec || this.selectedItems.length === 0) return;
                     this.batchGeneratingAutoSpec = true;
@@ -5924,43 +5996,74 @@ toggleListedSort(field) {
                     return candidate.trim();
                 },
 
-                buildShopeeSeoTitle(brand, rawName, sku = '', isVariationGroup = false) {
+                buildShopeeSeoTitle(brand, rawName, sku = '', isVariationGroup = false, warranty = '') {
                     brand = (brand || '').trim();
                     if (brand.toUpperCase() === 'KTW' || brand.toUpperCase() === 'OTHER') brand = '';
                     let clean = (rawName || '').trim();
-                    const brandRegex = new RegExp(`^\\[?${brand}\\]?\\s*`, 'i');
-                    clean = clean.replace(brandRegex, '').replace(/\[.*?\]/g, '').replace(/\s+/g, ' ').trim();
+                    if (brand) {
+                        const escB = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                        clean = clean.replace(new RegExp(`^\\[?${escB}(?:\\s+แท้\\s*100%)?\\]?\\s*`, 'i'), '');
+                        clean = clean.replace(new RegExp(`\\(\\s*${escB}\\s*\\)`, 'ig'), '');
+                    }
+                    clean = clean.replace(/\[.*?\]/g, '').replace(/\(\s*ใหม่\s*\)/g, '').trim();
                     clean = clean.replace(/เครื่องฉีดน้ำ\s*ฯ/g, 'เครื่องฉีดน้ำแรงดันสูง').replace(/เครื่องฉีดน้ำฯ/g, 'เครื่องฉีดน้ำแรงดันสูง');
-                    const cleanLower = clean.toLowerCase();
+                    clean = clean.replace(/พัดลมอุต\s*ฯ\s*ดูดเป่า/g, 'พัดลมอุตสาหกรรมดูดเป่า ').replace(/พัดลมอุต\s*ฯ/g, 'พัดลมอุตสาหกรรม');
+                    clean = clean.replace(/(\d+\/\d+)\s*(?:"|'')/g, ' $1 นิ้ว ');
+                    clean = clean.replace(/(?<![/\d])(\d+(?:\.\d+)?)\s*(?:"|'')/g, ' $1 นิ้ว ');
+                    clean = clean.replace(/(\d+(?:\.\d+)?)\s*MM\b/gi, ' $1 มม. ');
+                    clean = clean.replace(/(\d+(?:\.\d+)?)\s*KG\b/gi, ' $1 กก. ');
+                    clean = clean.replace(/([A-Za-z0-9])-([\u0E00-\u0E7F])/g, '$1 $2').replace(/([\u0E00-\u0E7F])-([\u0E00-\u0E7F])/g, '$1 $2');
+                    clean = clean.replace(/([A-Za-z0-9])([\u0E00-\u0E7F])/g, '$1 $2').replace(/([\u0E00-\u0E7F])([A-Za-z0-9])/g, '$1 $2');
+                    clean = clean.replace(/\s*,\s*/g, ' ');
+                    clean = clean.replace(/\s*(?:ของแท้\s*100%|ของแท้มาตรฐานโรงงาน|มาตรฐานโรงงาน|ของแท้\s*ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?|ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?)\s*$/g, '').replace(/\s+/g, ' ').trim();
 
+                    // Extract real alphanumeric model code from SKU if missing from rawName
+                    if (sku) {
+                        let s = String(sku).trim().toUpperCase().replace(/^PARENT_/, '');
+                        s = s.replace(/^(?:KT-[A-Z]\d{2,4}-|[A-Z]{1,3}\d{2,4}-|DC-|MT-|MK-)/, '').replace(/_[A-Z0-9]{1,2}$/, '').replace(/^[-_ ]+|[-_ ]+$/g, '');
+                        if (s.length >= 3 && /[A-Z]/.test(s) && /\d/.test(s)) {
+                            const normN = clean.toUpperCase().replace(/[\s\-_/]+/g, '');
+                            const normM = s.replace(/[\s\-_/]+/g, '');
+                            if (!normN.includes(normM)) clean = `${s} ${clean}`.trim();
+                        }
+                    }
+
+                    const cleanLower = clean.toLowerCase();
+                    const isSpecialDrill = ['โรตารี่', 'ไร้สาย', '12v', '20v', 'dcjz', 'sds'].some(x => cleanLower.includes(x));
                     const rules = [
-                        { triggers: ['เครื่องเจียร์', 'หินเจียร์', 'ลูกหมู', 'เจียร์ 4', 'เจียร์ 5', 'เจียร์ 7'], keywords: ['ลูกหมู', 'หินเจียร์ไฟฟ้า', 'ตัดขัดเหล็ก'] },
-                        { triggers: ['เครื่องฉีดน้ำ', 'ปั๊มอัดฉีด', 'เครื่องฉีด'], keywords: ['ปั๊มอัดฉีด', 'ล้างรถ/ล้างพื้น', 'ดูดน้ำได้เอง'] },
-                        { triggers: ['ตัดหญ้า'], keywords: ['เครื่องตัดหญ้า', 'สะพายบ่า', 'ลุยงานสวน'] },
-                        { triggers: ['สว่านโรตารี่', 'โรตารี่', 'sds'], keywords: ['สว่านกระแทก', 'เจาะปูน/เหล็ก/ไม้', 'สกัดคอนกรีต'] },
-                        { triggers: ['ดอกสว่านเจดีย์', 'สว่านเจดีย์', 'step drill'], keywords: ['ดอกสว่านคว้านรู', 'เจาะเหล็ก/สแตนเลส', 'ชุบไทเทเนียม'] },
-                        { triggers: ['ดอกสว่าน', 'ดอกเจาะ', 'ดอกโรตารี่'], keywords: ['คมทนทาน', 'เจาะแม่นยำ'] },
-                        { triggers: ['สว่านไฟฟ้า', 'สว่านไขควง', 'สว่านแบต', 'สว่านไร้สาย'], keywords: ['เจาะปูน/เหล็ก/ไม้', 'ขันสกรู'] },
-                        { triggers: ['ปั๊มจุ่ม', 'ปั๊มแช่', 'ไดโว่'], keywords: ['ปั๊มแช่ดูดน้ำ', 'ไดโว่สูบน้ำ', 'น้ำท่วม/บ่อปลา'] },
-                        { triggers: ['ปั๊มน้ำ', 'ปั๊มอัตโนมัติ', 'ปั๊มหอยโข่ง'], keywords: ['แรงดันสม่ำเสมอ', 'สูบน้ำประปา/เกษตร'] },
-                        { triggers: ['พัดลมอุต', 'ดูดเป่า', 'พัดลมท่อ', 'sht-'], keywords: ['พัดลมท่อดูดเป่า', 'ระบายอากาศ', 'ลมแรง'] },
-                        { triggers: ['เลื่อยวงเดือน'], keywords: ['เลื่อยตัดไม้', 'งานไม้', 'ตัดแม่นยำ'] },
-                        { triggers: ['แท่นตัด', 'เครื่องตัด 14', 'ไฟเบอร์ตัด'], keywords: ['แท่นไฟเบอร์', 'ตัดเหล็ก'] },
-                        { triggers: ['เทปพันสายไฟ', 'temflex'], keywords: ['เทปพันสายไฟ', 'ฉนวนกันไฟฟ้า', 'เนื้อกาวเหนียวแน่น'] },
-                        { triggers: ['คีมล็อค'], keywords: ['VISE-GRIP', 'จับท่อ/หัวน็อตแน่น', 'เหล็กแข็งพิเศษ'] },
-                        { triggers: ['คีมปาก', 'คีมตัด', 'คีมรวม'], keywords: ['คีมช่าง', 'ด้ามหุ้มฉนวน', 'เหล็กเกรด CR-V'] },
-                        { triggers: ['ปั๊มลม', 'ถังลม'], keywords: ['ถังลม', 'เติมลม/พ่นสี', 'ปั๊มลมเร็ว'] },
-                        { triggers: ['ตู้เชื่อม', 'เครื่องเชื่อม', 'igbt'], keywords: ['ตู้เชื่อมอินเวอร์เตอร์', 'เชื่อมเหล็ก/สแตนเลส', 'ไฟเสถียร'] },
-                        { triggers: ['โบลเวอร์', 'เครื่องเป่าลม'], keywords: ['โบลเวอร์', 'เป่าฝุ่น/ดูดฝุ่น', 'ลมแรง'] },
-                        { triggers: ['เครื่องดูดฝุ่น', 'ดูดฝุ่น'], keywords: ['ดูดฝุ่นแห้ง-เปียก', 'พลังดูดสูง'] },
-                        { triggers: ['กบไสไม้'], keywords: ['ไสไม้ไฟฟ้า', 'ปรับหน้าไม้'] },
-                        { triggers: ['จิ๊กซอ', 'เลื่อยชัก'], keywords: ['ตัดไม้ ฉลุลาย'] },
-                        { triggers: ['เครื่องขัดกระดาษทราย', 'ขัดกระดาษทราย', 'ขัดสี'], keywords: ['ขัดไม้', 'ขัดสีรถ'] },
-                        { triggers: ['ประแจ', 'ชุดบล็อก', 'ลูกบล็อก', 'ด้ามฟรี'], keywords: ['เหล็ก CR-V แท้', 'งานช่างมืออาชีพ'] }
+                        { triggers: ['เครื่องเจียร์', 'เครื่องเจียร', 'หินเจียร์', 'หินเจียร', 'ลูกหมู', 'เจียร์ 4', 'เจียร 4', 'เจียร์4', 'เจียร4', 'เจียร์ 5', 'เจียร์ 7'], keywords: ['ลูกหมู', 'หินเจียร์', 'เครื่องเจียร์ไฟฟ้า'] },
+                        { triggers: ['เครื่องฉีดน้ำ', 'ปั๊มอัดฉีด', 'เครื่องฉีด'], keywords: ['ปั๊มอัดฉีด', 'แรงดันสูง', 'ล้างรถ'] },
+                        { triggers: ['ตัดหญ้า'], keywords: ['เครื่องตัดหญ้า', 'สะพายบ่า', 'งานสวน'] },
+                        { triggers: ['สว่านโรตารี่', 'โรตารี่', 'sds'], keywords: ['สว่านโรตารี่', 'สว่านกระแทก', 'เจาะปูน', 'สกัดคอนกรีต', 'SDS Plus'] },
+                        { triggers: ['ดอกสว่านเจดีย์', 'สว่านเจดีย์', 'step drill'], keywords: ['ดอกสว่านคว้านรู', 'เจาะเหล็ก', 'สแตนเลส'] },
+                        { triggers: ['ดอกสว่าน', 'ดอกเจาะ', 'ดอกโรตารี่'], keywords: ['ดอกเจาะปูน', 'ดอกเจาะเหล็ก'] },
+                        { triggers: ['สว่านกระแทกชุด', 'สว่านแบต', 'สว่านไร้สาย', '12v', '20v', 'dcjz'], keywords: ['สว่านไร้สาย', 'สว่านแบต', 'ไขควงไร้สาย'] },
+                        { triggers: ['สว่านไฟฟ้า', 'สว่านไขควง', 'สว่าน 3/8', 'สว่าน 1/2', 'สว่าน 10', 'สว่าน 13', 'สว่าน'], keywords: ['สว่านไฟฟ้า', 'เจาะเหล็ก', 'เจาะไม้', 'ขันสกรู'] },
+                        { triggers: ['ปั๊มจุ่ม', 'ปั๊มแช่', 'ไดโว่'], keywords: ['ปั๊มแช่', 'ไดโว่', 'สูบน้ำ', 'ดูดน้ำ'] },
+                        { triggers: ['ปั๊มน้ำ', 'ปั๊มอัตโนมัติ', 'ปั๊มหอยโข่ง'], keywords: ['ปั๊มสูบน้ำ', 'ปั๊มน้ำบ้าน', 'การเกษตร'] },
+                        { triggers: ['พัดลมอุต', 'ดูดเป่า', 'พัดลมท่อ', 'sht-'], keywords: ['พัดลมท่อดูดเป่า', 'พัดลมระบายอากาศ'] },
+                        { triggers: ['เลื่อยวงเดือน'], keywords: ['เลื่อยไฟฟ้า', 'เลื่อยตัดไม้'] },
+                        { triggers: ['แท่นตัด', 'เครื่องตัด 14', 'เครื่องตัด14', 'ไฟเบอร์ตัด'], keywords: ['แท่นตัดไฟเบอร์', 'เครื่องตัดเหล็ก', '14 นิ้ว'] },
+                        { triggers: ['เทปพันสายไฟ', 'temflex'], keywords: ['เทปพันสายไฟ', 'ฉนวนไฟฟ้า'] },
+                        { triggers: ['คีมล็อค'], keywords: ['คีมล็อค', 'VISE-GRIP', 'จับท่อ'] },
+                        { triggers: ['คีมปาก', 'คีมตัด', 'คีมรวม'], keywords: ['คีมช่าง', 'ด้ามหุ้มฉนวน', 'CR-V'] },
+                        { triggers: ['ปั๊มลม', 'ถังลม'], keywords: ['ปั๊มลมไฟฟ้า', 'ถังลม', 'เติมลม'] },
+                        { triggers: ['ตู้เชื่อม', 'เครื่องเชื่อม', 'igbt', 'arc2', 'arc1', 'mig', 'tig'], keywords: ['ตู้เชื่อม', 'เครื่องเชื่อม', 'อินเวอร์เตอร์', 'MMA', 'IGBT'] },
+                        { triggers: ['เครื่องจี้ปูน', 'จี้ปูน'], keywords: ['เครื่องสั่นคอนกรีต', 'สายจี้ปูน', 'งานก่อสร้าง'] },
+                        { triggers: ['เลเซอร์', 'ระดับน้ำเลเซอร์', 'วัดระดับ'], keywords: ['ระดับน้ำเลเซอร์', 'เครื่องวัดระดับ', 'งานช่าง'] },
+                        { triggers: ['เครื่องยนต์เบนซิน', 'เครื่องยนต์อเนกประสงค์', 'เครื่องยนต์เอนกประสงค์'], keywords: ['เครื่องยนต์เอนกประสงค์', '4 จังหวะ', 'การเกษตร'] },
+                        { triggers: ['จารบี', 'จาระบี'], keywords: ['จาระบีทนความร้อน', 'จารบีงานหนัก', 'หล่อลื่นลูกปืน'] },
+                        { triggers: ['โบลเวอร์', 'เครื่องเป่าลม'], keywords: ['โบลเวอร์', 'เป่าฝุ่น', 'ดูดฝุ่น'] },
+                        { triggers: ['เครื่องดูดฝุ่น', 'ดูดฝุ่น'], keywords: ['ดูดฝุ่นแห้ง-เปียก', 'ดูดน้ำ'] },
+                        { triggers: ['กบไสไม้'], keywords: ['กบไฟฟ้า', 'ไสไม้'] },
+                        { triggers: ['จิ๊กซอ', 'เลื่อยชัก'], keywords: ['เลื่อยฉลุ', 'ตัดไม้'] },
+                        { triggers: ['เครื่องขัดกระดาษทราย', 'ขัดกระดาษทราย', 'ขัดสี'], keywords: ['เครื่องขัดไม้', 'ขัดสีรถ'] },
+                        { triggers: ['ประแจ', 'ชุดบล็อก', 'ลูกบล็อก', 'ด้ามฟรี'], keywords: ['เหล็ก CR-V', 'เครื่องมือช่าง'] }
                     ];
 
                     const addedKw = [];
                     for (const r of rules) {
+                        if (isSpecialDrill && r.keywords[0] === 'สว่านไฟฟ้า') continue;
                         if (r.triggers.some(tr => cleanLower.includes(tr.toLowerCase()))) {
                             for (const kw of r.keywords) {
                                 if (!cleanLower.includes(kw.toLowerCase()) && !addedKw.some(k => k.toLowerCase() === kw.toLowerCase())) {
@@ -5969,56 +6072,65 @@ toggleListedSort(field) {
                             }
                         }
                     }
-
-                    const prefix = brand ? `[${brand} แท้ 100%]` : '[ของแท้ 100%]';
-                    
-                    const isConsumableOrHandTool = ['temflex', 'เทป', 'ดอกสว่าน', 'ใบตัด', 'ใบเจียร์', 'ใบเลื่อย', 'คีม', 'ประแจ', 'ลูกบล็อก', 'ไขควง', 'ตลับเมตร', 'ระดับน้ำ', 'สิ่ว', 'แปรงลวด'].some(k => cleanLower.includes(k));
-                    const trustSuffix = isConsumableOrHandTool ? 'มาตรฐานโรงงาน' : 'ประกันศูนย์';
-
-                    if (isVariationGroup) {
-                        const varSuffix = `รวมทุกรุ่นตัวเลือก ${trustSuffix}`;
-                        let parts = [prefix, clean, ...addedKw, varSuffix];
-                        let title = parts.filter(Boolean).join(' ');
-                        while (title.length > 120 && addedKw.length > 0) {
-                            addedKw.pop();
-                            parts = [prefix, clean, ...addedKw, varSuffix];
-                            title = parts.filter(Boolean).join(' ');
-                        }
-                        if (title.length > 120) {
-                            title = `${prefix} ${clean} รวมทุกรุ่นตัวเลือก`;
-                            if (title.length > 120) title = title.substring(0, 117) + '...';
-                        }
-                        return title;
-                    } else {
-                        let parts = [prefix, clean, ...addedKw, trustSuffix];
-                        let title = parts.filter(Boolean).join(' ');
-                        while (title.length > 120 && addedKw.length > 0) {
-                            addedKw.pop();
-                            parts = [prefix, clean, ...addedKw, trustSuffix];
-                            title = parts.filter(Boolean).join(' ');
-                        }
-                        if (title.length > 120) {
-                            title = `${prefix} ${clean} ${trustSuffix}`.trim();
-                            if (title.length > 120) title = title.substring(0, 117) + '...';
-                        }
-                        return title;
+                    if ((cleanLower.includes('arc210') || cleanLower.includes('arc200')) && !cleanLower.includes('lift tig')) {
+                        addedKw.push('Lift TIG');
                     }
+
+                    const thaiMap = {
+                        'DONGCHENG': 'ดองเช็ง', 'JASIC': 'เจสิค', 'MAKITA': 'มากีต้า', 'MAKTEC': 'มาคเทค',
+                        'POLO': 'โปโล', 'TRANE': 'เทรน', 'EBARA': 'เอบาร่า', 'INGCO': 'อิงโก้',
+                        'DEWALT': 'ดีวอลท์', 'STANLEY': 'สแตนเลย์', 'KARCHER': 'คาร์เชอร์', 'IRWIN': 'เออร์วิน',
+                        'KNIPEX': 'คนิเป็กซ์', 'BAHCO': 'บาโก้', 'FORCE': 'ฟอร์ซ', 'NACHI': 'นาชิ',
+                        'MITSUBISHI': 'มิตซูบิชิ', 'MARATHON': 'มาราธอน', 'NOVO': 'โนโว', 'WERA': 'เวร่า',
+                        'TOKU': 'โทกุ', 'TOYOX': 'โตโยกซ์', 'VITAL': 'ไวทอล', 'VTECH': 'วีเทค',
+                        'VALU': 'วาลู', 'HERO': 'ฮีโร่', 'HORSE': 'ฮอร์ส', 'BANDEX': 'แบนเด็กซ์',
+                        'PROTAPE': 'โปรเทป', 'SANKO': 'ซังโกะ'
+                    };
+                    const bKey = brand.toUpperCase().replace(/[\s\-]+/g, '');
+                    let thaiBrand = thaiMap[bKey] || '';
+                    if (thaiBrand && clean.includes(thaiBrand)) thaiBrand = '';
+
+                    const isConsumable = ['temflex', 'เทป', 'ดอกสว่าน', 'ใบตัด', 'ใบเจียร์', 'ใบเลื่อย', 'คีม', 'ประแจ', 'ลูกบล็อก', 'ไขควง', 'ตลับเมตร', 'ระดับน้ำ', 'สิ่ว', 'แปรงลวด', 'จารบี', 'จาระบี', 'สเปรย์', 'น้ำยา'].some(k => cleanLower.includes(k))
+                        || ['3M', 'IRWIN', 'MARATHON', 'NACHI', 'FORCE', 'TRANE', 'WD40'].includes(bKey);
+                    const cleanWar = (warranty || '').trim();
+                    let trustSuffix = 'ของแท้ ประกันศูนย์';
+                    if (isConsumable && !cleanWar) trustSuffix = 'ของแท้ 100%';
+                    else if (cleanWar && cleanWar !== '-') trustSuffix = `ของแท้ ประกันศูนย์ ${cleanWar}`;
+                    else if (bKey.includes('JASIC')) trustSuffix = 'ของแท้ ประกันศูนย์ 2 ปี';
+                    else if (['MAKITA', 'MAKTEC', 'POLO', 'DONGCHENG', 'DEWALT', 'KARCHER', 'EBARA', 'INGCO', 'STANLEY'].some(x => bKey.includes(x))) trustSuffix = 'ของแท้ ประกันศูนย์ 1 ปี';
+
+                    const lead = [brand, clean].filter(Boolean);
+                    const tail = [thaiBrand, isVariationGroup ? 'รวมรุ่น' : '', trustSuffix].filter(Boolean);
+                    const kwPool = [...addedKw];
+                    let title = [...lead, ...kwPool, ...tail].join(' ');
+                    while (title.length > 120 && kwPool.length > 0) {
+                        kwPool.pop();
+                        title = [...lead, ...kwPool, ...tail].join(' ');
+                    }
+                    if (title.length > 120 && thaiBrand) {
+                        title = [...lead, isVariationGroup ? 'รวมรุ่น' : '', trustSuffix].filter(Boolean).join(' ');
+                    }
+                    if (title.length > 120) {
+                        title = [...lead, trustSuffix].join(' ');
+                        if (title.length > 120) title = title.substring(0, 117) + '...';
+                    }
+                    return title.replace(/\s+/g, ' ').trim();
                 },
 
                 getRecommendedSeoTitle(item) {
                     if (!item) return '';
-                    if (item.recommended_seo_title && item.recommended_seo_title.trim()) {
+                    if (item.recommended_seo_title && item.recommended_seo_title.trim() && !item.recommended_seo_title.trim().startsWith('[')) {
                         return item.recommended_seo_title.trim();
                     }
                     const rawName = item.ktw_name || item.name || item.sku || '';
                     const brand = item.brand || item.manufacturer || '';
-                    return this.buildShopeeSeoTitle(brand, rawName, item.sku || '');
+                    return this.buildShopeeSeoTitle(brand, rawName, item.sku || '', false, item.warrenty || item.warranty || '');
                 },
 
                 resolveShopeeSeoTitle(item, currentTitle) {
                     const t = (currentTitle || (item && item.shopee_title) || '').trim();
                     const raw = (item && (item.ktw_name || item.name || '')).trim();
-                    if (t && t !== raw && t.startsWith('[')) {
+                    if (t && t !== raw) {
                         return t;
                     }
                     return this.getRecommendedSeoTitle(item);
