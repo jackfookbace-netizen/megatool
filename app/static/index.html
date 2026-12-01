@@ -3209,9 +3209,15 @@
                                 <span x-show="exporting" x-text="'กำลังประมวลผล (' + exportProgress.current + '/' + exportProgress.total + ')...'"></span>
                             </button>
 
-                            <!-- Clear Cart Link -->
-                            <div class="text-center pt-0.5">
-                                <button @click="clearQueue()" :disabled="selectedItems.length === 0 || exporting"
+                            <!-- Clear Actions -->
+                            <div class="flex items-center justify-between pt-1 px-0.5 gap-2">
+                                <button type="button" @click="clearCartEditedCovers()" :disabled="selectedItems.length === 0 || exporting || clearingEditedCovers"
+                                        title="ลบเฉพาะรูปปกที่แต่งแล้วของสินค้าทุกตัวในตะกร้า และกลับไปใช้รูปต้นฉบับ KTW (ไม่แตะสินค้า ชื่อ SEO ราคา หรือรูปมุมอื่น)"
+                                        class="text-[11px] text-amber-700 hover:text-amber-800 hover:underline disabled:opacity-40 cursor-pointer inline-flex items-center space-x-1 font-semibold">
+                                    <span x-show="!clearingEditedCovers">🧹 ล้างเฉพาะรูปปกที่แต่งแล้ว</span>
+                                    <span x-show="clearingEditedCovers">⏳ กำลังล้างรูปปก...</span>
+                                </button>
+                                <button type="button" @click="clearQueue()" :disabled="selectedItems.length === 0 || exporting"
                                         class="text-[11px] text-rose-500 hover:text-rose-600 hover:underline disabled:opacity-40 cursor-pointer inline-flex items-center space-x-1">
                                     <span>🗑️ ล้างตะกร้าทั้งหมด</span>
                                 </button>
@@ -3769,6 +3775,7 @@
                 batchAutoSpecDoneMsg: '',
                 batchRefreshingSeo: false,
                 batchSeoDoneMsg: '',
+                clearingEditedCovers: false,
                 customUseTemplate: true,
                 coverTemplateType: 'auto_spec',
                 coverMode: 'custom',
@@ -5098,6 +5105,66 @@ toggleListedSort(field) {
                         console.error('Failed to sync KTW live stock:', e);
                     } finally {
                         this.syncingKtwLive = false;
+                    }
+                },
+
+                async clearCartEditedCovers() {
+                    if (this.clearingEditedCovers || this.selectedItems.length === 0) return;
+                    if (!confirm(`ยืนยันล้าง "เฉพาะรูปปกที่แต่งแล้วทั้งหมด" ของสินค้าในตะกร้า (${this.selectedItems.length} รายการ)?\n\n• ลบเฉพาะรูปปกที่แต่งแล้ว และสลับกลับไปใช้รูปต้นฉบับ KTW\n• สินค้า ชื่อ SEO ราคา ต้นทุน และรูปมุมอื่นๆ จาก KTW จะอยู่ครบ 100%`)) {
+                        return;
+                    }
+                    this.clearingEditedCovers = true;
+                    const shopId = this.activeShopId || 'shop_1';
+                    const skus = this.selectedItems.map(it => it && it.sku).filter(Boolean);
+                    const isEditedUrl = (u) => {
+                        const s = String(u || '');
+                        return s.includes('/static/covers/') || s.includes('iili.io/') || s.includes('uguu.se/');
+                    };
+                    try {
+                        const res = await fetch('/api/cart/clear-edited-covers', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                            body: JSON.stringify({ shop_id: shopId, skus })
+                        });
+                        const data = res.ok ? await res.json() : {};
+                        const resetMap = data.reset_map || {};
+
+                        // 1. Remove ONLY cart SKUs from localStorage['megatool_saved_covers']
+                        try {
+                            const localSc = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
+                            for (const sku of skus) {
+                                delete localSc[sku];
+                            }
+                            localStorage.setItem('megatool_saved_covers', JSON.stringify(localSc));
+                        } catch (e) {}
+
+                        // 2. Revert ONLY cover image references on cart items (never touch titles, prices, costs, raw KTW photos)
+                        this.selectedItems.forEach(it => {
+                            if (!it || !it.sku) return;
+                            const rawPool = (Array.isArray(it.all_images) ? it.all_images : []).filter(u => u && !isEditedUrl(u));
+                            const rawFirst = resetMap[it.sku] || rawPool[0] || (!isEditedUrl(it.image) ? it.image : '');
+                            if (Array.isArray(it.selected_images)) {
+                                const cleaned = it.selected_images.filter(u => u && !isEditedUrl(u));
+                                it.selected_images = cleaned.length > 0 ? cleaned : rawPool.slice(0, 9);
+                            }
+                            if (rawFirst) it.selected_image = rawFirst;
+                            else delete it.selected_image;
+                            delete it.cdn_url;
+                        });
+
+                        // Reset open preview modal's saved cover list if currently open on one of these SKUs
+                        if (this.activePreviewItem && skus.includes(this.activePreviewItem.sku)) {
+                            this.savedCustomCovers = [];
+                        }
+
+                        this.saveCartToStorage();
+                        alert(`✅ ล้างเฉพาะรูปปกที่แต่งแล้วเรียบร้อย (${data.cleared_covers || 0} รูป จาก ${skus.length} สินค้า)\nสินค้า ชื่อ SEO ราคา และรูปต้นฉบับ KTW ทั้งหมดยังอยู่ครบครับ`);
+                    } catch (e) {
+                        console.error('clearCartEditedCovers error:', e);
+                        alert('เกิดข้อผิดพลาดในการล้างรูปปกที่แต่งแล้ว: ' + e);
+                    } finally {
+                        this.clearingEditedCovers = false;
+                        this.$nextTick(() => lucide.createIcons());
                     }
                 },
 

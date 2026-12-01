@@ -734,6 +734,102 @@ def api_save_cart(req: SaveCartRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+class ClearCartCoversRequest(BaseModel):
+    shop_id: Optional[str] = "shop_1"
+    skus: Optional[List[str]] = None
+
+@app.post("/api/cart/clear-edited-covers")
+def api_clear_cart_edited_covers(req: ClearCartCoversRequest):
+    """Deletes ONLY edited cover images (saved_covers + cover URL refs) for items in the cart.
+    Preserves ALL cart items, SEO titles, prices, costs, raw KTW angle photos, and per-image settings."""
+    cart_file = "app/data/cart.json"
+    sid = req.shop_id or "shop_1"
+    cdata = {}
+    if os.path.exists(cart_file):
+        try:
+            with open(cart_file, "r", encoding="utf-8") as f:
+                cdata = json.load(f)
+        except Exception:
+            cdata = {}
+    items = cdata.get(sid, []) if isinstance(cdata, dict) else []
+
+    target_skus = []
+    if req.skus:
+        target_skus = list(dict.fromkeys(str(s).strip() for s in req.skus if str(s).strip()))
+    else:
+        target_skus = list(dict.fromkeys(str(it.get("sku") or "").strip() for it in items if isinstance(it, dict) and it.get("sku")))
+
+    if not target_skus:
+        return {"success": True, "cleared_skus": [], "cleared_covers": 0, "reset_map": {}}
+
+    # 1. Remove edited covers ONLY for cart SKUs from saved_covers.json (+ delete local disk files)
+    db = _load_saved_covers_db()
+    cleared_covers = 0
+    cleared_skus = []
+    for sku in target_skus:
+        entries = db.get(sku)
+        if entries:
+            cleared_covers += len(entries)
+            for entry in entries:
+                u = (entry.get("url") if isinstance(entry, dict) else str(entry)) or ""
+                if "/static/covers/" in u:
+                    fname = u.split("/static/covers/")[-1].split("?")[0]
+                    fpath = os.path.join("app/static/covers", fname)
+                    if os.path.exists(fpath):
+                        try:
+                            os.remove(fpath)
+                        except Exception:
+                            pass
+            del db[sku]
+            cleared_skus.append(sku)
+    if cleared_skus:
+        _save_saved_covers_db(db)
+
+    # 2. Reset ONLY selected_image / cdn_url / edited cover URLs inside cart.json items (NEVER touch titles/prices/raw photos!)
+    def _is_edited_cover_url(u):
+        s = str(u or "")
+        return ("/static/covers/" in s) or ("iili.io/" in s) or ("uguu.se/" in s)
+
+    reset_map = {}
+    target_set = set(target_skus)
+    cart_changed = False
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        sku = str(it.get("sku") or "").strip()
+        if sku not in target_set:
+            continue
+        raw_pool = [u for u in (it.get("all_images") or []) if u and not _is_edited_cover_url(u)]
+        if not raw_pool:
+            raw_pool = [u for u in (it.get("selected_images") or []) if u and not _is_edited_cover_url(u)]
+        raw_first = raw_pool[0] if raw_pool else (it.get("image") if not _is_edited_cover_url(it.get("image")) else "")
+        if isinstance(it.get("selected_images"), list):
+            cleaned_sel = [u for u in it["selected_images"] if u and not _is_edited_cover_url(u)]
+            if not cleaned_sel and raw_pool:
+                cleaned_sel = raw_pool[:9]
+            it["selected_images"] = cleaned_sel
+        if raw_first:
+            it["selected_image"] = raw_first
+        else:
+            it.pop("selected_image", None)
+        it.pop("cdn_url", None)
+        reset_map[sku] = raw_first
+        cart_changed = True
+
+    if cart_changed:
+        cdata[sid] = items
+        try:
+            save_json_store("cart.json", cdata)
+        except Exception as ce:
+            print("[clear-edited-covers] save cart error:", ce)
+
+    return {
+        "success": True,
+        "cleared_skus": target_skus,
+        "cleared_covers": cleared_covers,
+        "reset_map": reset_map
+    }
+
 class RefreshCartSeoRequest(BaseModel):
     shop_id: Optional[str] = "shop_1"
 
