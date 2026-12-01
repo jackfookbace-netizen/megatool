@@ -6005,7 +6005,7 @@ toggleListedSort(field) {
                         clean = clean.replace(new RegExp(`^\\[?${escB}(?:\\s+แท้\\s*100%)?\\]?\\s*`, 'i'), '');
                         clean = clean.replace(new RegExp(`\\(\\s*${escB}\\s*\\)`, 'ig'), '');
                     }
-                    clean = clean.replace(/\[.*?\]/g, '').replace(/\(\s*ใหม่\s*\)/g, '').trim();
+                    clean = clean.replace(/\[.*?\]/g, '').replace(/\(\s*ใหม่\s*\)/g, '').replace(/สวิตซ์/g, 'สวิตช์').replace(/\bNO\s*ด้าม\b/gi, 'ไม่มีด้าม').trim();
                     clean = clean.replace(/เครื่องฉีดน้ำ\s*ฯ/g, 'เครื่องฉีดน้ำแรงดันสูง').replace(/เครื่องฉีดน้ำฯ/g, 'เครื่องฉีดน้ำแรงดันสูง');
                     clean = clean.replace(/พัดลมอุต\s*ฯ\s*ดูดเป่า/g, 'พัดลมอุตสาหกรรมดูดเป่า ').replace(/พัดลมอุต\s*ฯ/g, 'พัดลมอุตสาหกรรม');
                     clean = clean.replace(/(\d+\/\d+)\s*(?:"|'')/g, ' $1 นิ้ว ');
@@ -6017,18 +6017,54 @@ toggleListedSort(field) {
                     clean = clean.replace(/\s*,\s*/g, ' ');
                     clean = clean.replace(/\s*(?:ของแท้\s*100%|ของแท้มาตรฐานโรงงาน|มาตรฐานโรงงาน|ของแท้\s*ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?|ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?)\s*$/g, '').replace(/\s+/g, ' ').trim();
 
-                    // Extract real alphanumeric model code from SKU if missing from rawName
-                    if (sku) {
+                    // Separate leading model code so Thai product type comes BEFORE "รุ่น MODEL" (Shopee Mall + Top-Seller structure)
+                    let modelCode = '';
+                    const mLead = clean.match(/^(?:รุ่น\s+)?([A-Z]{1,6}[A-Z0-9\-/]*\d[A-Z0-9\-/]*)\s+((?:MAX-\d+V\s+)?[\u0E00-\u0E7F].*)$/i);
+                    if (mLead) {
+                        const cand = mLead[1].trim();
+                        if (cand.length >= 3 && /[A-Za-z]/.test(cand) && /\d/.test(cand) && !/^\d+(?:V|W|A|MM|KG|HP|M|L)$/i.test(cand)) {
+                            modelCode = cand;
+                            clean = mLead[2].trim();
+                            const mVolt = clean.match(/^(MAX-)?(\d+V)\s+([\u0E00-\u0E7F].*)$/i);
+                            if (mVolt) clean = `${mVolt[3].trim()} ${mVolt[2].toUpperCase()}`;
+                        }
+                    }
+                    if (!modelCode) {
+                        const mIn = clean.match(/รุ่น\s+([A-Z0-9][A-Z0-9\-_/.]{1,20})/i);
+                        if (mIn) {
+                            modelCode = mIn[1].trim();
+                            clean = clean.replace(mIn[0], ' ').replace(/\s+/g, ' ').trim();
+                        }
+                    }
+                    if (!modelCode && sku) {
                         let s = String(sku).trim().toUpperCase().replace(/^PARENT_/, '');
                         s = s.replace(/^(?:KT-[A-Z]\d{2,4}-|[A-Z]{1,3}\d{2,4}-|DC-|MT-|MK-)/, '').replace(/_[A-Z0-9]{1,2}$/, '').replace(/^[-_ ]+|[-_ ]+$/g, '');
                         if (s.length >= 3 && /[A-Z]/.test(s) && /\d/.test(s)) {
                             const normN = clean.toUpperCase().replace(/[\s\-_/]+/g, '');
                             const normM = s.replace(/[\s\-_/]+/g, '');
-                            if (!normN.includes(normM)) clean = `${s} ${clean}`.trim();
+                            if (!normN.includes(normM)) modelCode = s;
                         }
                     }
 
-                    const cleanLower = clean.toLowerCase();
+                    if (/^เจียร(?:์)?(?:\s|$)/.test(clean)) clean = 'เครื่อง' + clean;
+                    else if (/^โรตารี่(?:\s|$)/.test(clean)) clean = 'สว่าน' + clean;
+                    else if (/^เครื่องเชื่อม(?:\s|$)/.test(clean)) clean = 'ตู้เชื่อม ' + clean;
+                    else if (/^เครื่องตัด\s+14\s*นิ้ว/.test(clean)) clean = 'แท่นตัดไฟเบอร์ ' + clean;
+                    else if (/^จารบี\/จาระบี/.test(clean)) clean = clean.replace(/^จารบี\/จาระบี/, 'จาระบี จารบี');
+
+                    if (clean.includes('เลเซอร์')) {
+                        clean = clean.replace(/\(\s*เขียว\s*\)|(?<!แสง)เขียว/g, ' แสงเขียว ').replace(/\(\s*แดง\s*\)|(?<!แสง)แดง/g, ' แสงแดง ');
+                    }
+                    clean = clean.replace(/\(\s*เครื่อง\s*\)/g, ' ').replace(/\(\s*3\s*ระบบ\s*\)/g, ' 3 ระบบ ').replace(/(?<=ระบบ)-?(?=\d)/g, ' ').replace(/\s+/g, ' ').trim();
+                    if ((clean.includes('เจียร์') || clean.includes('เจียร')) && !clean.includes('100 มม') && /4\s*นิ้ว/.test(clean)) {
+                        clean = clean.replace(/(4\s*นิ้ว)/, '$1 (100 มม.)');
+                    } else if ((clean.includes('เจียร์') || clean.includes('เจียร')) && !clean.includes('125 มม') && /5\s*นิ้ว/.test(clean)) {
+                        clean = clean.replace(/(5\s*นิ้ว)/, '$1 (125 มม.)');
+                    } else if (clean.includes('ตัด') && !clean.includes('355 มม') && /14\s*นิ้ว/.test(clean)) {
+                        clean = clean.replace(/(14\s*นิ้ว)/, '$1 (355 มม.)');
+                    }
+
+                    const cleanLower = `${clean} ${modelCode}`.toLowerCase();
                     const isSpecialDrill = ['โรตารี่', 'ไร้สาย', '12v', '20v', 'dcjz', 'sds'].some(x => cleanLower.includes(x));
                     const rules = [
                         { triggers: ['เครื่องเจียร์', 'เครื่องเจียร', 'หินเจียร์', 'หินเจียร', 'ลูกหมู', 'เจียร์ 4', 'เจียร 4', 'เจียร์4', 'เจียร4', 'เจียร์ 5', 'เจียร์ 7'], keywords: ['ลูกหมู', 'หินเจียร์', 'เครื่องเจียร์ไฟฟ้า'] },
@@ -6087,27 +6123,28 @@ toggleListedSort(field) {
                         'PROTAPE': 'โปรเทป', 'SANKO': 'ซังโกะ'
                     };
                     const bKey = brand.toUpperCase().replace(/[\s\-]+/g, '');
-                    let thaiBrand = thaiMap[bKey] || '';
-                    if (thaiBrand && clean.includes(thaiBrand)) thaiBrand = '';
+                    const thaiBrand = thaiMap[bKey] || '';
+                    const thaiBrandTag = (thaiBrand && !clean.includes(thaiBrand)) ? `(${thaiBrand})` : '';
 
                     const isConsumable = ['temflex', 'เทป', 'ดอกสว่าน', 'ใบตัด', 'ใบเจียร์', 'ใบเลื่อย', 'คีม', 'ประแจ', 'ลูกบล็อก', 'ไขควง', 'ตลับเมตร', 'ระดับน้ำ', 'สิ่ว', 'แปรงลวด', 'จารบี', 'จาระบี', 'สเปรย์', 'น้ำยา'].some(k => cleanLower.includes(k))
                         || ['3M', 'IRWIN', 'MARATHON', 'NACHI', 'FORCE', 'TRANE', 'WD40'].includes(bKey);
                     const cleanWar = (warranty || '').trim();
                     let trustSuffix = 'ของแท้ ประกันศูนย์';
                     if (isConsumable && !cleanWar) trustSuffix = 'ของแท้ 100%';
-                    else if (cleanWar && cleanWar !== '-') trustSuffix = `ของแท้ ประกันศูนย์ ${cleanWar}`;
-                    else if (bKey.includes('JASIC')) trustSuffix = 'ของแท้ ประกันศูนย์ 2 ปี';
-                    else if (['MAKITA', 'MAKTEC', 'POLO', 'DONGCHENG', 'DEWALT', 'KARCHER', 'EBARA', 'INGCO', 'STANLEY'].some(x => bKey.includes(x))) trustSuffix = 'ของแท้ ประกันศูนย์ 1 ปี';
+                    else if (cleanWar && cleanWar !== '-') trustSuffix = `ประกันศูนย์ ${cleanWar}`;
+                    else if (bKey.includes('JASIC')) trustSuffix = 'ประกันศูนย์ 2 ปี';
+                    else if (['MAKITA', 'MAKTEC', 'POLO', 'DONGCHENG', 'DEWALT', 'KARCHER', 'EBARA', 'INGCO', 'STANLEY'].some(x => bKey.includes(x))) trustSuffix = 'ประกันศูนย์ 1 ปี';
 
-                    const lead = [brand, clean].filter(Boolean);
-                    const tail = [thaiBrand, isVariationGroup ? 'รวมรุ่น' : '', trustSuffix].filter(Boolean);
+                    const modelPart = modelCode ? `รุ่น ${modelCode}` : '';
+                    const lead = [brand, clean, modelPart].filter(Boolean);
+                    const tail = [thaiBrandTag, isVariationGroup ? 'รวมรุ่น' : '', trustSuffix].filter(Boolean);
                     const kwPool = [...addedKw];
                     let title = [...lead, ...kwPool, ...tail].join(' ');
                     while (title.length > 120 && kwPool.length > 0) {
                         kwPool.pop();
                         title = [...lead, ...kwPool, ...tail].join(' ');
                     }
-                    if (title.length > 120 && thaiBrand) {
+                    if (title.length > 120 && thaiBrandTag) {
                         title = [...lead, isVariationGroup ? 'รวมรุ่น' : '', trustSuffix].filter(Boolean).join(' ');
                     }
                     if (title.length > 120) {

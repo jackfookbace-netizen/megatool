@@ -543,7 +543,7 @@ def export_shopee_batch(product_items, output_filename='Shopee_Batch_Export.xlsx
         item_info = p_data['item_info']
         
         from app.title_service import get_custom_shopee_title, save_custom_shopee_title
-        rec_seo_title = build_shopee_seo_title(brand, raw_name, sku, is_variation_group=False, warranty=p_data.get('warrenty') or '')
+        rec_seo_title = build_shopee_seo_title(brand, raw_name, sku, is_variation_group=False, warranty=p_data.get('warrenty') or '', description=raw_desc)
         persisted_title = get_custom_shopee_title(sku, raw_ktw_name=raw_name)
         ui_title = (item_info.get('shopee_title') or item_info.get('custom_shopee_title') or '').strip()
         if ui_title and ui_title != raw_name.strip() and ui_title != rec_seo_title:

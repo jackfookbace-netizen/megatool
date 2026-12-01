@@ -773,7 +773,8 @@ def api_refresh_cart_seo_titles(req: RefreshCartSeoRequest):
         brand = clean_brand_name(det.get("manufacturer") or it.get("brand"), sku)
         raw_name = (det.get("name") or it.get("ktw_name") or it.get("name") or sku).strip()
         war = (det.get("warrenty") or "").strip()
-        new_seo = build_shopee_seo_title(brand, raw_name, sku=sku, is_variation_group=False, warranty=war)
+        desc_raw = (det.get("description") or "")
+        new_seo = build_shopee_seo_title(brand, raw_name, sku=sku, is_variation_group=False, warranty=war, description=desc_raw)
         it["shopee_title"] = new_seo
         it["recommended_seo_title"] = new_seo
         if raw_name and not it.get("ktw_name"):

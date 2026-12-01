@@ -193,59 +193,159 @@ def get_brand_thai_name(brand: str) -> str:
     return ""
 
 
-def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variation_group: bool = False, warranty: str = "") -> str:
+def _extract_model_and_clean_lead(brand: str, raw_name: str, sku: str):
     """
-    Top-Seller Shopee SEO Title Formula (modeled on 1k-7k+ sales hardware stores):
-    [BRAND] [Clean Product Name + Model Code] [High-Volume Search Synonyms] [Thai Brand Name] [ของแท้ ประกันศูนย์ X ปี]
-    - Keeps Brand + Core Product Type + Model Code inside the crucial first 30-40 characters (no wasted '[... แท้ 100%]' prefix).
-    - Injects real alphanumeric model code from SKU when KTW's raw catalog name omits it.
-    - Adds Thai pronunciation of brand (e.g. DONG CHENG -> ดองเช็ง, JASIC -> เจสิค, MAKITA -> มากีต้า) for Thai search queries.
-    - Appends exact numeric warranty period when available.
+    Separates (model_code, clean_product_body) so the title can ALWAYS follow the
+    Shopee Mall + Top-Seller order:
+      [BRAND] [Core Thai Product Type] [Size/Spec] รุ่น [MODEL] [Extra Specs & Synonyms] ([Thai Brand]) [Warranty]
+    """
+    clean = (raw_name or "").strip()
+    if brand:
+        clean = re.sub(rf"^\[?{re.escape(brand)}(?:\s+แท้\s*100%)?\]?\s*", "", clean, flags=re.IGNORECASE).strip()
+        clean = re.sub(rf"\(\s*{re.escape(brand)}\s*\)", "", clean, flags=re.IGNORECASE).strip()
+
+    clean = re.sub(r"\[.*?\]", "", clean).strip()
+    clean = re.sub(r"\(\s*ใหม่\s*\)", "", clean).strip()
+    clean = re.sub(r"สวิตซ์", "สวิตช์", clean)
+    clean = re.sub(r"\bNO\s*ด้าม\b", "ไม่มีด้าม", clean, flags=re.IGNORECASE)
+    clean = re.sub(r'เครื่องฉีดน้ำ\s*ฯ', 'เครื่องฉีดน้ำแรงดันสูง', clean)
+    clean = re.sub(r'เครื่องฉีดน้ำฯ', 'เครื่องฉีดน้ำแรงดันสูง', clean)
+    clean = re.sub(r'พัดลมอุต\s*ฯ\s*ดูดเป่า', 'พัดลมอุตสาหกรรมดูดเป่า ', clean)
+    clean = re.sub(r'พัดลมอุต\s*ฯ', 'พัดลมอุตสาหกรรม', clean)
+    # Fractional inches first (3/8" -> 3/8 นิ้ว), then whole/decimal inches (4", 4'')
+    clean = re.sub(r'(\d+/\d+)\s*(?:"|\'\')', r' \1 นิ้ว ', clean)
+    clean = re.sub(r'(?<![/\d])(\d+(?:\.\d+)?)\s*(?:"|\'\')', r' \1 นิ้ว ', clean)
+    clean = re.sub(r'(\d+(?:\.\d+)?)\s*MM\b', r' \1 มม. ', clean, flags=re.IGNORECASE)
+    clean = re.sub(r'(\d+(?:\.\d+)?)\s*KG\b', r' \1 กก. ', clean, flags=re.IGNORECASE)
+    clean = re.sub(r'(?<=[A-Za-z0-9])-(?=[\u0E00-\u0E7F])|(?<=[\u0E00-\u0E7F])-(?=[\u0E00-\u0E7F])', ' ', clean)
+    clean = re.sub(r'([A-Za-z0-9])([\u0E00-\u0E7F])', r'\1 \2', clean)
+    clean = re.sub(r'([\u0E00-\u0E7F])([A-Za-z0-9])', r'\1 \2', clean)
+    clean = re.sub(r'\s*,\s*', ' ', clean)
+    clean = re.sub(r'\s*(?:ของแท้\s*100%|ของแท้มาตรฐานโรงงาน|มาตรฐานโรงงาน|ของแท้\s*ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?|ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?)\s*$', '', clean).strip()
+    clean = re.sub(r"\s+", " ", clean)
+
+    # Check if clean starts with a model code token (e.g. "ARC210D เครื่องเชื่อม 1PH", "DCJZ1202I MAX-12V สว่านกระแทก...")
+    model_code = ""
+    m_lead = re.match(r"^(?:รุ่น\s+)?([A-Z]{1,6}[A-Z0-9\-/]*\d[A-Z0-9\-/]*)\s+((?:MAX-\d+V\s+)?[\u0E00-\u0E7F].*)$", clean, flags=re.IGNORECASE)
+    if m_lead:
+        cand = m_lead.group(1).strip()
+        rest = m_lead.group(2).strip()
+        # Make sure cand isn't just a bare unit like "12V" or "800W" or "4"
+        if len(cand) >= 3 and re.search(r"[A-Za-z]", cand) and re.search(r"\d", cand) and not re.match(r"^\d+(?:V|W|A|MM|KG|HP|M|L)$", cand, flags=re.IGNORECASE):
+            model_code = cand.upper() if cand.islower() else cand
+            clean = rest
+            # Move leading voltage tag like "MAX-12V สว่าน..." after core Thai type -> "สว่าน... 12V"
+            m_volt = re.match(r"^(MAX-)?(\d+V)\s+([\u0E00-\u0E7F].*)$", clean, flags=re.IGNORECASE)
+            if m_volt:
+                clean = f"{m_volt.group(3).strip()} {m_volt.group(2).upper()}"
+
+    # Also check for inline "รุ่น XXX" already in name
+    if not model_code:
+        m_inline = re.search(r"รุ่น\s+([A-Z0-9][A-Z0-9\-_/.]{1,20})", clean, flags=re.IGNORECASE)
+        if m_inline:
+            model_code = m_inline.group(1).strip()
+            clean = (clean[:m_inline.start()] + " " + clean[m_inline.end():]).strip()
+            clean = re.sub(r"\s+", " ", clean)
+
+    # Fallback: extract real alphanumeric model code from SKU (e.g. DC-DSM21-100 -> DSM21-100, P651-PRH-268001 -> PRH-268001)
+    if not model_code:
+        model_code = _extract_model_code_from_sku(sku, clean)
+
+    # Clean leading shorthand Thai product names so Shopee Search indexes the full primary term first
+    if re.match(r"^เจียร(?:์)?(?:\s|$)", clean):
+        clean = "เครื่อง" + clean
+    elif re.match(r"^โรตารี่(?:\s|$)", clean):
+        clean = "สว่าน" + clean
+    elif re.match(r"^เครื่องเชื่อม(?:\s|$)", clean):
+        clean = "ตู้เชื่อม " + clean
+    elif re.match(r"^เครื่องตัด\s+14\s*นิ้ว", clean):
+        clean = "แท่นตัดไฟเบอร์ " + clean
+    elif re.match(r"^จารบี/จาระบี", clean):
+        clean = re.sub(r"^จารบี/จาระบี", "จาระบี จารบี", clean)
+
+    # Clean "(เขียว)" -> " แสงเขียว " for laser levels
+    if "เลเซอร์" in clean:
+        clean = re.sub(r"\(\s*เขียว\s*\)|(?<!แสง)เขียว", " แสงเขียว ", clean)
+        clean = re.sub(r"\(\s*แดง\s*\)|(?<!แสง)แดง", " แสงแดง ", clean)
+
+    # Remove awkward "(เครื่อง)" suffix & add clean spaces around "(3 ระบบ)"
+    clean = re.sub(r"\(\s*เครื่อง\s*\)", " ", clean)
+    clean = re.sub(r"\(\s*3\s*ระบบ\s*\)", " 3 ระบบ ", clean)
+    clean = re.sub(r"(?<=ระบบ)-?(?=\d)", " ", clean)
+    clean = re.sub(r"\s+", " ", clean).strip()
+
+    # Add dual metric size in parentheses for 4"/5"/7"/14" tools (proven in top Shopee grinder & saw listings!)
+    if ("เจียร์" in clean or "เจียร" in clean) and "100 มม" not in clean and re.search(r"4\s*นิ้ว", clean):
+        clean = re.sub(r"(4\s*นิ้ว)", r"\1 (100 มม.)", clean, count=1)
+    elif ("เจียร์" in clean or "เจียร" in clean) and "125 มม" not in clean and re.search(r"5\s*นิ้ว", clean):
+        clean = re.sub(r"(5\s*นิ้ว)", r"\1 (125 มม.)", clean, count=1)
+    elif ("ตัด" in clean) and "355 มม" not in clean and re.search(r"14\s*นิ้ว", clean):
+        clean = re.sub(r"(14\s*นิ้ว)", r"\1 (355 มม.)", clean, count=1)
+
+    return model_code, clean
+
+
+def _extract_specs_from_description(description: str, clean_lower: str) -> List[str]:
+    """Pulls high-search-volume numeric specs from KTW description when missing from title (like Shopee Mall POLO & A-TOOLS)."""
+    if not description:
+        return []
+    desc = str(description)
+    specs: List[str] = []
+
+    # 1. Welding current range (e.g. "20-200 แอมป์", "20-180 แอมป์")
+    if any(k in clean_lower for k in ("เชื่อม", "arc", "mig", "tig", "igbt")):
+        m_amp = re.search(r"(\d{2,3}\s*[-–]\s*\d{2,3})\s*(?:แอมป์|A\b)", desc, flags=re.IGNORECASE)
+        if m_amp and m_amp.group(1).replace(" ", "") not in clean_lower.replace(" ", ""):
+            rng = re.sub(r"\s*", "", m_amp.group(1))
+            specs.append(f"{rng} แอมป์")
+        if re.search(r"lift[\s\-]*tig", desc, flags=re.IGNORECASE) and "lift tig" not in clean_lower:
+            specs.append("Lift TIG")
+
+    # 2. Pressure washer specs (watts, bar, hose length)
+    if any(k in clean_lower for k in ("ฉีดน้ำ", "อัดฉีด")):
+        if not re.search(r"\d+\s*(?:w|วัตต์)", clean_lower):
+            m_w = re.search(r"(\d{3,4})\s*(?:วัตต์|W\b)", desc, flags=re.IGNORECASE)
+            if m_w:
+                specs.append(f"{m_w.group(1)} วัตต์")
+        if not re.search(r"\d+\s*(?:bar|บาร์)", clean_lower):
+            m_b = re.search(r"(\d{2,3})\s*(?:บาร์|bar\b)", desc, flags=re.IGNORECASE)
+            if m_b:
+                specs.append(f"แรงดัน {m_b.group(1)} บาร์")
+        m_hose = re.search(r"สาย(?:อัดฉีด|ฉีดน้ำ)?(?:ยาว)?\s*[:：]?\s*(\d{1,2})\s*(?:เมตร|ม\.)", desc)
+        if m_hose and "สายยาว" not in clean_lower:
+            specs.append(f"สายยาว {m_hose.group(1)} ม.")
+
+    # 3. Rotary hammer impact energy (Joules) or SDS Plus
+    if "โรตารี่" in clean_lower:
+        if re.search(r"sds[\s\-]*plus", desc, flags=re.IGNORECASE) and "sds" not in clean_lower:
+            specs.append("SDS Plus")
+
+    # 4. Grease high-temp rating (e.g. "260°C" / "300°C")
+    if any(k in clean_lower for k in ("จารบี", "จาระบี")):
+        m_temp = re.search(r"(\d{3})\s*°?\s*C", desc)
+        if m_temp and m_temp.group(1) not in clean_lower:
+            specs.append(f"ทนร้อน {m_temp.group(1)}°C")
+
+    return specs
+
+
+def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variation_group: bool = False, warranty: str = "", description: str = "") -> str:
+    """
+    Shopee Mall + Top-Seller Hybrid SEO Title Formula (v3):
+      [BRAND] [Primary Thai Product Type + Size] รุ่น [MODEL] [Real Numeric Specs] [Search Synonyms] ([Thai Brand]) [ของแท้ ประกันศูนย์ X ปี]
+    Modeled directly on top-selling Shopee Mall (POLO 978 sales) and 1k-7k+ hardware stores (JumboA, Eaksteel, INGCO, DONG CHENG).
     """
     brand = (brand or "").strip()
     if brand.upper() in ("KTW", "OTHER"):
         brand = ""
-    raw_name = (raw_name or "").strip()
 
-    # Clean redundant brand from beginning or parentheses of product name
-    if brand:
-        clean_name = re.sub(rf"^\[?{re.escape(brand)}(?:\s+แท้\s*100%)?\]?\s*", "", raw_name, flags=re.IGNORECASE).strip()
-        clean_name = re.sub(rf"\(\s*{re.escape(brand)}\s*\)", "", clean_name, flags=re.IGNORECASE).strip()
-    else:
-        clean_name = raw_name
+    model_code, clean_name = _extract_model_and_clean_lead(brand, raw_name, sku)
+    clean_lower = f"{clean_name} {model_code}".lower()
 
-    # Remove existing square brackets e.g. [xxx] and KTW "(ใหม่)" noise
-    clean_name = re.sub(r"\[.*?\]", "", clean_name).strip()
-    clean_name = re.sub(r"\(\s*ใหม่\s*\)", "", clean_name).strip()
-    # Expand KTW shorthand abbreviations & normalize dimensions for natural Thai search
-    clean_name = re.sub(r'เครื่องฉีดน้ำ\s*ฯ', 'เครื่องฉีดน้ำแรงดันสูง', clean_name)
-    clean_name = re.sub(r'เครื่องฉีดน้ำฯ', 'เครื่องฉีดน้ำแรงดันสูง', clean_name)
-    clean_name = re.sub(r'พัดลมอุต\s*ฯ\s*ดูดเป่า', 'พัดลมอุตสาหกรรมดูดเป่า ', clean_name)
-    clean_name = re.sub(r'พัดลมอุต\s*ฯ', 'พัดลมอุตสาหกรรม', clean_name)
-    # Handle fractional inches first (e.g. 3/8" -> 3/8 นิ้ว), then whole/decimal inches (4", 4'')
-    clean_name = re.sub(r'(\d+/\d+)\s*(?:"|\'\')', r' \1 นิ้ว ', clean_name)
-    clean_name = re.sub(r'(?<![/\d])(\d+(?:\.\d+)?)\s*(?:"|\'\')', r' \1 นิ้ว ', clean_name)
-    clean_name = re.sub(r'(\d+(?:\.\d+)?)\s*MM\b', r' \1 มม. ', clean_name, flags=re.IGNORECASE)
-    clean_name = re.sub(r'(\d+(?:\.\d+)?)\s*KG\b', r' \1 กก. ', clean_name, flags=re.IGNORECASE)
-    # Turn KTW hyphen-glued Thai descriptors (e.g. "900W-สวิตช์ข้าง-ด้ามข้าง") into clean spaces
-    clean_name = re.sub(r'(?<=[A-Za-z0-9])-(?=[\u0E00-\u0E7F])|(?<=[\u0E00-\u0E7F])-(?=[\u0E00-\u0E7F])', ' ', clean_name)
-    # Separate glued English/number tokens from Thai words (e.g. WG-16Lเครื่องวัด -> WG-16L เครื่องวัด, 850Wสวิตช์ -> 850W สวิตช์)
-    clean_name = re.sub(r'([A-Za-z0-9])([\u0E00-\u0E7F])', r'\1 \2', clean_name)
-    clean_name = re.sub(r'([\u0E00-\u0E7F])([A-Za-z0-9])', r'\1 \2', clean_name)
-    # Clean commas glued to words (e.g. 16 เส้น,เขียว -> 16 เส้น แสงเขียว)
-    clean_name = re.sub(r'\s*,\s*', ' ', clean_name)
-    # Strip trailing suffixes if already present
-    clean_name = re.sub(r'\s*(?:ของแท้\s*100%|ของแท้มาตรฐานโรงงาน|มาตรฐานโรงงาน|ของแท้\s*ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?|ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?)\s*$', '', clean_name).strip()
-    clean_name = re.sub(r"\s+", " ", clean_name)
+    # Extract real numeric specs from KTW description (Amps, Bar, Watts, Hose length, Temp)
+    desc_specs = _extract_specs_from_description(description, clean_lower)
 
-    # Inject model code from SKU right after brand if KTW raw_name omitted it (e.g. DSM21-100, PRH-268001)
-    sku_model = _extract_model_code_from_sku(sku, clean_name)
-    if sku_model:
-        clean_name = f"{sku_model} {clean_name}".strip()
-
-    clean_lower = clean_name.lower()
-
-    # Collect high-volume SEO search keywords not yet in title (skip generic "สว่านไฟฟ้า" when already rotary/cordless)
+    # Collect high-volume SEO search keywords not yet in title
     is_special_drill = any(x in clean_lower for x in ("โรตารี่", "ไร้สาย", "12v", "20v", "dcjz", "sds"))
     added_kw: List[str] = []
     for rule in SEO_KEYWORD_RULES:
@@ -256,14 +356,14 @@ def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variatio
                 if kw.lower() not in clean_lower and kw.lower() not in [k.lower() for k in added_kw]:
                     added_kw.append(kw)
 
-    # Add Lift TIG if ARC210D / ARC200D
-    if any(m in clean_lower for m in ("arc210", "arc200")) and "lift tig" not in clean_lower:
-        if "Lift TIG" not in added_kw:
-            added_kw.append("Lift TIG")
+    # Combine real description specs first (highest search intent), then synonyms
+    extra_pool: List[str] = []
+    for s in desc_specs + added_kw:
+        if s.lower() not in clean_lower and s.lower() not in [x.lower() for x in extra_pool]:
+            extra_pool.append(s)
 
     thai_brand = get_brand_thai_name(brand)
-    if thai_brand and thai_brand in clean_name:
-        thai_brand = ""
+    thai_brand_tag = f"({thai_brand})" if (thai_brand and thai_brand not in clean_name) else ""
 
     is_handtool_or_consumable = (
         any(t in clean_lower for t in CONSUMABLE_OR_HANDTOOL_TRIGGERS)
@@ -277,28 +377,29 @@ def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variatio
     if is_handtool_or_consumable and not clean_war:
         trust_suffix = "ของแท้ 100%"
     elif clean_war:
-        trust_suffix = f"ของแท้ ประกันศูนย์ {clean_war}"
+        trust_suffix = f"ประกันศูนย์ {clean_war}"
     else:
-        # Use standard official brand warranty when known
         b_up = brand.upper()
         if "JASIC" in b_up:
-            trust_suffix = "ของแท้ ประกันศูนย์ 2 ปี"
+            trust_suffix = "ประกันศูนย์ 2 ปี"
         elif any(x in b_up for x in ("MAKITA", "MAKTEC", "POLO", "DONG", "DEWALT", "KARCHER", "EBARA", "INGCO", "STANLEY")):
-            trust_suffix = "ของแท้ ประกันศูนย์ 1 ปี"
+            trust_suffix = "ประกันศูนย์ 1 ปี"
         else:
             trust_suffix = "ของแท้ ประกันศูนย์"
 
-    # Assemble clean Top-Seller title (Brand first, no bracket clutter)
-    lead_parts = [p for p in [brand, clean_name] if p]
-    tail_parts = [p for p in [thai_brand, "รวมรุ่น" if is_variation_group else "", trust_suffix] if p]
+    # Assemble Shopee Mall + Top-Seller structure:
+    #   [BRAND] [Product Type & Primary Specs] [รุ่น MODEL] [Extra Specs & Synonyms] [(Thai Brand)] [Warranty]
+    model_part = f"รุ่น {model_code}" if model_code else ""
+    lead_parts = [p for p in [brand, clean_name, model_part] if p]
+    tail_parts = [p for p in [thai_brand_tag, "รวมรุ่น" if is_variation_group else "", trust_suffix] if p]
 
-    kw_pool = list(added_kw)
+    kw_pool = list(extra_pool)
     title = " ".join(lead_parts + kw_pool + tail_parts)
     while len(title) > 120 and kw_pool:
         kw_pool.pop()
         title = " ".join(lead_parts + kw_pool + tail_parts)
 
-    if len(title) > 120 and thai_brand:
+    if len(title) > 120 and thai_brand_tag:
         tail_no_th = [p for p in ["รวมรุ่น" if is_variation_group else "", trust_suffix] if p]
         title = " ".join(lead_parts + tail_no_th)
 
