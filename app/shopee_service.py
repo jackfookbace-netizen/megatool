@@ -133,6 +133,35 @@ def prioritize_variation_lines(desc_text: str, budget: int = 550) -> str:
             
     return "\n".join(selected) if selected else "\n".join(blocks[:2])
 
+_SAVED_COVERS_LOCK = threading.Lock()
+
+def _persist_saved_cover_cdn_url(sku: str, fname: str, cdn_url: str):
+    """Thread-safe write-back of permanent Cloudflare iili.io URL into saved_covers.json (Neon)."""
+    if not cdn_url or 'iili.io' not in str(cdn_url):
+        return
+    with _SAVED_COVERS_LOCK:
+        try:
+            sc_path = "app/data/saved_covers.json"
+            if not os.path.exists(sc_path):
+                return
+            with open(sc_path, "r", encoding="utf-8") as f:
+                sc_db = json.load(f)
+            if not isinstance(sc_db, dict):
+                return
+            changed = False
+            for entry in sc_db.get(sku, []):
+                if isinstance(entry, dict) and fname in str(entry.get("url", "")):
+                    if entry.get("cdn_url") != cdn_url:
+                        entry["cdn_url"] = cdn_url
+                        changed = True
+                    break
+            if changed:
+                from app.storage_service import save_json_store
+                save_json_store("saved_covers.json", sc_db)
+        except Exception as e:
+            print(f"Persist saved_cover cdn_url warning ({sku}/{fname}):", e)
+
+
 def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_name, use_template=True, template_type="standard", item_info=None):
     import hashlib
     import requests
@@ -154,23 +183,87 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
         # If the file is already a local static file (like /static/covers/collage_... or _preview.jpg)
         if '/static/covers/' in str(raw_img_url):
             fname = str(raw_img_url).split('/static/covers/')[-1].split('?')[0]
-            # Check saved_covers.json first for existing cdn_url
+            matched_entry = None
+            # Check saved_covers.json first for existing permanent cdn_url + metadata for regeneration
             try:
                 if os.path.exists("app/data/saved_covers.json"):
                     with open("app/data/saved_covers.json", "r", encoding="utf-8") as sc_f:
                         sc_db = json.load(sc_f)
-                    for entry in sc_db.get(sku, []):
-                        if isinstance(entry, dict) and fname in str(entry.get("url", "")) and entry.get("cdn_url", "").startswith("http"):
-                            return (img_idx, entry["cdn_url"])
+                    sku_entries = sc_db.get(sku, []) if isinstance(sc_db, dict) else []
+                    for entry in sku_entries:
+                        if isinstance(entry, dict) and fname in str(entry.get("url", "")):
+                            matched_entry = entry
+                            c_u = str(entry.get("cdn_url") or "")
+                            if c_u.startswith("http") and "onrender.com" not in c_u:
+                                return (img_idx, c_u)
+                            break
+                    if not matched_entry and sku_entries and isinstance(sku_entries[0], dict):
+                        matched_entry = sku_entries[0]
             except Exception:
                 pass
+
             local_raw_path = f"app/static/covers/{fname}"
             cached_cdn = get_cached_cdn_url(fname)
             if cached_cdn:
+                _persist_saved_cover_cdn_url(sku, fname, cached_cdn)
                 return (img_idx, cached_cdn)
+
+            # Self-heal on the spot if Render ephemeral disk was wiped after a deploy/restart!
+            if not (os.path.exists(local_raw_path) and os.path.getsize(local_raw_path) > 5000):
+                try:
+                    specs = (matched_entry.get("specs") if isinstance(matched_entry, dict) else None) or {}
+                    if not specs and os.path.exists("app/data/cover_customizations.json"):
+                        with open("app/data/cover_customizations.json", "r", encoding="utf-8") as cf:
+                            c_all = json.load(cf)
+                            if isinstance(c_all, dict) and isinstance(c_all.get(sku), dict):
+                                specs = c_all.get(sku) or {}
+                    if not specs and isinstance(item_info, dict):
+                        specs = item_info
+
+                    src_img_url = (matched_entry.get("image_url") if isinstance(matched_entry, dict) else None) or None
+                    if not src_img_url or '/static/covers/' in str(src_img_url):
+                        ktw_det = get_product_detail(sku) or {}
+                        ktw_imgs = extract_product_images(ktw_det)
+                        src_img_url = ktw_imgs[0] if ktw_imgs else None
+
+                    if src_img_url:
+                        os.makedirs(os.path.dirname(local_raw_path), exist_ok=True)
+                        heal_brand = (matched_entry.get("brand") if isinstance(matched_entry, dict) else None) or brand or clean_brand_name(None, sku)
+                        heal_shop = (matched_entry.get("shop_name") if isinstance(matched_entry, dict) else None) or shop_name or ("BIGPOWER TOOLS" if "bigpower" in fname.lower() else "MEGATOOL")
+                        heal_badge = (matched_entry.get("badge_text") if isinstance(matched_entry, dict) else None) or badge_text or "มีสต็อกพร้อมส่งทันที"
+                        heal_tmpl = (matched_entry.get("template_type") if isinstance(matched_entry, dict) else None) or ("standard" if "_standard_" in fname else "auto_spec")
+                        generate_cover(
+                            src_img_url,
+                            local_raw_path,
+                            brand=heal_brand,
+                            sku=sku,
+                            badge_text=heal_badge,
+                            shop_name=heal_shop,
+                            overwrite=True,
+                            template_type=heal_tmpl,
+                            custom_model=specs.get("custom_model"),
+                            custom_category=specs.get("custom_category"),
+                            custom_hero_pills=specs.get("custom_hero_pills"),
+                            custom_spec_cards=specs.get("custom_spec_cards"),
+                            custom_trust_s1=specs.get("custom_trust_s1"),
+                            custom_trust_s2=specs.get("custom_trust_s2"),
+                            hd_scale=2
+                        )
+                        try:
+                            import gc
+                            from app.image_service import _HERO_PRODUCT_CACHE, _RAW_IMG_CACHE
+                            _HERO_PRODUCT_CACHE.clear()
+                            _RAW_IMG_CACHE.clear()
+                            gc.collect()
+                        except Exception:
+                            pass
+                except Exception as heal_err:
+                    print(f"Export cover self-heal failed for {sku}/{fname}:", heal_err)
+
             if os.path.exists(local_raw_path) and os.path.getsize(local_raw_path) > 5000:
-                uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=1, fast_fail=True)
+                uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=2, fast_fail=True)
                 if uploaded_cdn and uploaded_cdn.startswith('http'):
+                    _persist_saved_cover_cdn_url(sku, fname, uploaded_cdn)
                     return (img_idx, uploaded_cdn)
             return (img_idx, f"https://megatool-yrho.onrender.com/static/covers/{fname}")
 

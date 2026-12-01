@@ -1501,8 +1501,7 @@ def api_preview_cover(req: PreviewRequest):
                 )
                 if existing_entry:
                     existing_entry["url"] = clean_url
-                    if cdn_uploaded:
-                        existing_entry["cdn_url"] = cdn_uploaded
+                    existing_entry["cdn_url"] = cdn_uploaded
                     existing_entry["image_url"] = source_img_url
                     existing_entry["brand"] = brand
                     existing_entry["badge_text"] = req.badge_text
@@ -1565,6 +1564,12 @@ def api_preview_cover(req: PreviewRequest):
 
                 # Fallback background retry ONLY if sync CDN upload did not succeed
                 if not cdn_uploaded:
+                    try:
+                        from app.image_service import _MEM_CACHE, _CACHE_LOCK
+                        with _CACHE_LOCK:
+                            _MEM_CACHE.pop(output_filename, None)
+                    except Exception:
+                        pass
                     _enqueue_batch_cdn_uploads([(output_path, req.sku, clean_url)], "shop_1")
             except Exception as e:
                 print("Auto-save cover failed:", e)
@@ -2077,7 +2082,7 @@ def _enqueue_batch_cdn_uploads(jobs, target_sid):
 
 
 def _batch_cdn_worker_loop():
-    from app.image_service import upload_to_cdn
+    from app.image_service import upload_to_cdn, flush_cdn_cache_to_db
     cart_file = "app/data/cart.json"
     while True:
         try:
@@ -2085,6 +2090,10 @@ def _batch_cdn_worker_loop():
             try:
                 cdn_res = upload_to_cdn(fpath, max_retries=2, force=True)
                 if cdn_res and cdn_res.startswith("http"):
+                    try:
+                        flush_cdn_cache_to_db()
+                    except Exception:
+                        pass
                     cur_db = _load_saved_covers_db()
                     if target_sku in cur_db:
                         for it in cur_db[target_sku]:
