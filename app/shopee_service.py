@@ -675,8 +675,11 @@ def export_shopee_batch(
             return True
 
         cdn_results = {}
-        # Keep max_workers=2 on Render 512MB RAM (global PIL_RENDER_SEMAPHORE serializes heavy PIL renders safely!)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        # Use 4 network workers so KTW downloads & CDN uploads overlap in parallel
+        # while PIL_RENDER_SEMAPHORE strictly serializes 2400x2400 Pillow renders (512MB RAM safe!).
+        done_imgs = 0
+        total_imgs = len(raw_images)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             future_to_idx = {
                 executor.submit(
                     _process_single_image, 
@@ -694,6 +697,7 @@ def export_shopee_batch(
             }
             for fut in concurrent.futures.as_completed(future_to_idx):
                 idx = future_to_idx[fut]
+                done_imgs += 1
                 try:
                     img_idx, cdn_url = fut.result()
                     if _is_valid_external_shopee_url(cdn_url):
@@ -702,6 +706,11 @@ def export_shopee_batch(
                             uguu_url_count += 1
                 except Exception as e:
                     print(f"Failed processing image {idx} for {sku}:", e)
+                if progress_callback and total_imgs > 1:
+                    try:
+                        progress_callback(processed_count, total_items, f"{sku} (รูป {done_imgs}/{total_imgs})")
+                    except Exception:
+                        pass
 
         # Release Pillow image memory immediately after each SKU (thread-safe!)
         clear_image_caches()
@@ -1050,6 +1059,11 @@ def export_shopee_batch(
                     print("Progress callback warning:", cb_e)
             if p_data:
                 current_row_num = write_single_row(p_data, current_row_num)
+            if processed_count % 3 == 0:
+                try:
+                    flush_cdn_cache_to_db()
+                except Exception:
+                    pass
         else: # 'group'
             group_processed = []
             for it in b_items:
@@ -1067,6 +1081,11 @@ def export_shopee_batch(
                         print("Progress callback warning:", cb_e)
                 if p_data:
                     group_processed.append(p_data)
+                if processed_count % 3 == 0:
+                    try:
+                        flush_cdn_cache_to_db()
+                    except Exception:
+                        pass
             
             if group_processed:
                 current_row_num = write_variation_group(

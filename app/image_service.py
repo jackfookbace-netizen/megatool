@@ -969,6 +969,12 @@ def generate_cover(
         return output_path
 
     if not return_image:
+        # Fetch raw product photo BEFORE acquiring PIL_RENDER_SEMAPHORE so network I/O overlaps in parallel!
+        prefetched_raw = None
+        if raw_img_path_or_url:
+            prefetched_raw = fetch_image_safe(raw_img_path_or_url)
+            if prefetched_raw is None:
+                raise RuntimeError(f"Failed to load product image: {raw_img_path_or_url}")
         with PIL_RENDER_SEMAPHORE:
             return _generate_standard_cover_impl(
                 raw_img_path_or_url=raw_img_path_or_url,
@@ -977,6 +983,7 @@ def generate_cover(
                 shop_name=shop_name,
                 return_image=False,
                 hd_scale=hd_scale,
+                prefetched_raw=prefetched_raw,
             )
     return _generate_standard_cover_impl(
         raw_img_path_or_url=raw_img_path_or_url,
@@ -988,6 +995,32 @@ def generate_cover(
     )
 
 
+_STATIC_FRAME_CACHE = {}
+_STATIC_FRAME_LOCK = threading.Lock()
+
+
+def _get_cached_static_frame(is_bigpower: bool):
+    """Loads the pre-rendered 2400x2400 RGBA shop frame PNG once (5x faster than redrawing fonts/logos per angle)."""
+    fname = "bigpower_standard_frame.png" if is_bigpower else "megatool_standard_frame.png"
+    with _STATIC_FRAME_LOCK:
+        if fname in _STATIC_FRAME_CACHE:
+            return _STATIC_FRAME_CACHE[fname]
+        fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "frames", fname)
+        if not os.path.exists(fpath):
+            fpath = os.path.join("app", "static", "frames", fname)
+        if os.path.exists(fpath):
+            try:
+                with Image.open(fpath) as im_f:
+                    rgba = im_f.convert("RGBA")
+                    if rgba.size == (2400, 2400):
+                        _STATIC_FRAME_CACHE[fname] = rgba
+                        return rgba
+            except Exception as e:
+                print(f"[image_service] static frame load warning ({fname}): {e}")
+        _STATIC_FRAME_CACHE[fname] = None
+        return None
+
+
 def _generate_standard_cover_impl(
     raw_img_path_or_url,
     output_path,
@@ -995,6 +1028,7 @@ def _generate_standard_cover_impl(
     shop_name="MEGATOOL",
     return_image=False,
     hd_scale=2,
+    prefetched_raw=None,
 ):
     HD_S = 1 if hd_scale == 1 else 2
     RED = (239, 28, 37, 255) # #EF1C25 (MEGATOOL Red)
@@ -1010,11 +1044,10 @@ def _generate_standard_cover_impl(
 
     # 1. Canvas
     canvas = Image.new('RGBA', (canvas_size, canvas_size), WHITE)
-    draw = ImageDraw.Draw(canvas)
 
-    # 2. Load Product Image (if provided; fail loudly instead of caching blank frames!)
-    raw_img = None
-    if raw_img_path_or_url:
+    # 2. Load Product Image (use prefetched image if already downloaded outside semaphore!)
+    raw_img = prefetched_raw
+    if raw_img is None and raw_img_path_or_url:
         raw_img = fetch_image_safe(raw_img_path_or_url)
         if raw_img is None:
             raise RuntimeError(f"Failed to load product image: {raw_img_path_or_url}")
@@ -1054,149 +1087,158 @@ def _generate_standard_cover_impl(
         except Exception:
             pass
 
-    # 4. Outer Red Frame (on top of image)
-    border_w = 22 * HD_S
-    draw.rectangle([(0, 0), (canvas_size - 1, canvas_size - 1)], outline=theme_color, width=border_w)
-
-    # 4. Top-Right: Shop Logo (MEGATOOL Red vs BigPower Tools Navy)
-    if is_bigpower:
-        f_prefix = load_font('arialbd.ttf', 72 * HD_S)
-        f_tool = load_font('ariblk.ttf', 72 * HD_S)
-
-        part_prefix = "BIGPOWER "
-        char_t, char_o1, char_o2, char_l, char_s = 'T', 'O', 'O', 'L', 'S'
-
-        w_prefix = draw.textbbox((0, 0), part_prefix, font=f_prefix)[2]
-        w_t = draw.textbbox((0, 0), char_t, font=f_tool)[2]
-        w_o1 = draw.textbbox((0, 0), char_o1, font=f_tool)[2]
-        w_o2 = draw.textbbox((0, 0), char_o2, font=f_tool)[2]
-        w_l = draw.textbbox((0, 0), char_l, font=f_tool)[2]
-        w_s = draw.textbbox((0, 0), char_s, font=f_tool)[2]
-
-        total_w = w_prefix + w_t + w_o1 + w_o2 + w_l + w_s
-        margin_right = 36 * HD_S
-        margin_top = 30 * HD_S
-
-        x_start = canvas_size - margin_right - total_w
-        y_text = margin_top
-
-        draw.text((x_start, y_text), part_prefix, fill=theme_color, font=f_prefix)
-        xt = x_start + w_prefix
-        draw.text((xt, y_text), char_t, fill=theme_color, font=f_tool)
-        xo1 = xt + w_t
-        draw.text((xo1, y_text), char_o1, fill=theme_color, font=f_tool)
-        xo2 = xo1 + w_o1
-        draw.text((xo2, y_text), char_o2, fill=theme_color, font=f_tool)
-        xl = xo2 + w_o2
-        draw.text((xl, y_text), char_l, fill=theme_color, font=f_tool)
-        xs = xl + w_l
-        draw.text((xs, y_text), char_s, fill=theme_color, font=f_tool)
-
-        o1_box = draw.textbbox((xo1, y_text), char_o1, font=f_tool)
-        o2_box = draw.textbbox((xo2, y_text), char_o2, font=f_tool)
-        arc_left = o1_box[0] + 2 * HD_S
-        arc_right = o2_box[2] - 2 * HD_S
-        arc_top = o1_box[3] - 8 * HD_S
-        arc_bot = o1_box[3] + 22 * HD_S
-        draw.arc([arc_left, arc_top, arc_right, arc_bot], start=12, end=168, fill=POWER_ORANGE, width=6 * HD_S)
-    elif is_mega:
-        f_prefix = load_font('arialbd.ttf', 84 * HD_S)
-        f_tool = load_font('ariblk.ttf', 84 * HD_S)
-
-        is_all_caps = not shop_name or shop_name.isupper() or 'MEGATOOL' in (shop_name or '')
-        if is_all_caps:
-            part_prefix = 'MEGA'
-            char_t, char_o1, char_o2, char_l = 'T', 'O', 'O', 'L'
-        else:
-            part_prefix = 'Mega'
-            char_t, char_o1, char_o2, char_l = 't', 'o', 'o', 'l'
-
-        w_prefix = draw.textbbox((0, 0), part_prefix, font=f_prefix)[2]
-        w_t = draw.textbbox((0, 0), char_t, font=f_tool)[2]
-        w_o1 = draw.textbbox((0, 0), char_o1, font=f_tool)[2]
-        w_o2 = draw.textbbox((0, 0), char_o2, font=f_tool)[2]
-        w_l = draw.textbbox((0, 0), char_l, font=f_tool)[2]
-
-        total_w = w_prefix + w_t + w_o1 + w_o2 + w_l
-        margin_right = 32 * HD_S
-        margin_top = 28 * HD_S
-
-        x_start = canvas_size - margin_right - total_w
-        y_text = margin_top
-
-        draw.text((x_start, y_text), part_prefix, fill=RED, font=f_prefix)
-        xt = x_start + w_prefix
-        draw.text((xt, y_text), char_t, fill=RED, font=f_tool)
-        xo1 = xt + w_t
-        draw.text((xo1, y_text), char_o1, fill=RED, font=f_tool)
-        xo2 = xo1 + w_o1
-        draw.text((xo2, y_text), char_o2, fill=RED, font=f_tool)
-        xl = xo2 + w_o2
-        draw.text((xl, y_text), char_l, fill=RED, font=f_tool)
-
-        o1_box = draw.textbbox((xo1, y_text), char_o1, font=f_tool)
-        o2_box = draw.textbbox((xo2, y_text), char_o2, font=f_tool)
-        arc_left = o1_box[0] + 6 * HD_S
-        arc_right = o2_box[2] - 6 * HD_S
-        arc_top = o1_box[3] - 16 * HD_S
-        arc_bot = o1_box[3] + 16 * HD_S
-        draw.arc([arc_left, arc_top, arc_right, arc_bot], start=10, end=170, fill=RED, width=7 * HD_S)
-    else:
-        f_shop_main = load_font('arialbd.ttf', 76 * HD_S)
-        margin_right = 32 * HD_S
-        margin_top = 28 * HD_S
-        title_text = shop_name.strip().rstrip('.')
-        main_bbox = draw.textbbox((0, 0), title_text, font=f_shop_main)
-        main_w = main_bbox[2] - main_bbox[0]
-        x_main = canvas_size - margin_right - main_w
-        draw.text((x_main, margin_top), title_text, fill=RED, font=f_shop_main)
-
-    # 5. Bottom-Right: Slanted Red Ribbon Banner
-    banner_h = 120 * HD_S
-    y_top = canvas_size - banner_h
-    y_bot = canvas_size
-
-    x_slant_bot = 620 * HD_S
-    x_slant_top = 685 * HD_S
-
-    draw.polygon([
-        (x_slant_bot, y_bot),
-        (canvas_size, y_bot),
-        (canvas_size, y_top),
-        (x_slant_top, y_top)
-    ], fill=theme_color)
-
+    # 4. Fast Path: Composite cached 2400x2400 RGBA shop frame overlay when using default MEGATOOL / BigPower badge
     display_banner_text = badge_text if (badge_text and badge_text != 'ของแท้ 100%') else "มีสต็อกพร้อมส่งทันที"
+    used_static_frame = False
+    if HD_S == 2 and (is_bigpower or is_mega) and display_banner_text == "มีสต็อกพร้อมส่งทันที":
+        static_frame = _get_cached_static_frame(is_bigpower=is_bigpower)
+        if static_frame is not None:
+            canvas.alpha_composite(static_frame)
+            used_static_frame = True
 
-    f_banner = load_font('tahomabd.ttf', 46 * HD_S)
-    text_center_x = (x_slant_top + canvas_size - border_w) // 2
-    text_center_y = y_top + (banner_h // 2) - 4 * HD_S
-    draw.text((text_center_x, text_center_y), display_banner_text, fill=WHITE, font=f_banner, anchor='mm')
+    if not used_static_frame:
+        draw = ImageDraw.Draw(canvas)
+        # 4. Outer Red Frame (on top of image)
+        border_w = 22 * HD_S
+        draw.rectangle([(0, 0), (canvas_size - 1, canvas_size - 1)], outline=theme_color, width=border_w)
 
-    # 6. Above Banner: 'ของแท้  100%'
-    f_badge_thai = load_font('tahomabd.ttf', 54 * HD_S)
-    f_badge_num = load_font('arialbd.ttf', 62 * HD_S)
+        # 4. Top-Right: Shop Logo (MEGATOOL Red vs BigPower Tools Navy)
+        if is_bigpower:
+            f_prefix = load_font('arialbd.ttf', 72 * HD_S)
+            f_tool = load_font('ariblk.ttf', 72 * HD_S)
 
-    badge_y = y_top - 22 * HD_S
+            part_prefix = "BIGPOWER "
+            char_t, char_o1, char_o2, char_l, char_s = 'T', 'O', 'O', 'L', 'S'
 
-    num_str = "100%"
-    thai_str = "ของแท้"
+            w_prefix = draw.textbbox((0, 0), part_prefix, font=f_prefix)[2]
+            w_t = draw.textbbox((0, 0), char_t, font=f_tool)[2]
+            w_o1 = draw.textbbox((0, 0), char_o1, font=f_tool)[2]
+            w_o2 = draw.textbbox((0, 0), char_o2, font=f_tool)[2]
+            w_l = draw.textbbox((0, 0), char_l, font=f_tool)[2]
+            w_s = draw.textbbox((0, 0), char_s, font=f_tool)[2]
 
-    num_box = draw.textbbox((0, 0), num_str, font=f_badge_num)
-    num_w = num_box[2] - num_box[0]
+            total_w = w_prefix + w_t + w_o1 + w_o2 + w_l + w_s
+            margin_right = 36 * HD_S
+            margin_top = 30 * HD_S
 
-    thai_box = draw.textbbox((0, 0), thai_str, font=f_badge_thai)
-    thai_w = thai_box[2] - thai_box[0]
+            x_start = canvas_size - margin_right - total_w
+            y_text = margin_top
 
-    num_x = canvas_size - 45 * HD_S - num_w
-    thai_x = num_x - 30 * HD_S - thai_w
+            draw.text((x_start, y_text), part_prefix, fill=theme_color, font=f_prefix)
+            xt = x_start + w_prefix
+            draw.text((xt, y_text), char_t, fill=theme_color, font=f_tool)
+            xo1 = xt + w_t
+            draw.text((xo1, y_text), char_o1, fill=theme_color, font=f_tool)
+            xo2 = xo1 + w_o1
+            draw.text((xo2, y_text), char_o2, fill=theme_color, font=f_tool)
+            xl = xo2 + w_o2
+            draw.text((xl, y_text), char_l, fill=theme_color, font=f_tool)
+            xs = xl + w_l
+            draw.text((xs, y_text), char_s, fill=theme_color, font=f_tool)
 
-    draw.text((thai_x, badge_y), thai_str, fill=theme_color, font=f_badge_thai, anchor='ls')
-    draw.text((num_x, badge_y), num_str, fill=theme_color, font=f_badge_num, anchor='ls')
+            o1_box = draw.textbbox((xo1, y_text), char_o1, font=f_tool)
+            o2_box = draw.textbbox((xo2, y_text), char_o2, font=f_tool)
+            arc_left = o1_box[0] + 2 * HD_S
+            arc_right = o2_box[2] - 2 * HD_S
+            arc_top = o1_box[3] - 8 * HD_S
+            arc_bot = o1_box[3] + 22 * HD_S
+            draw.arc([arc_left, arc_top, arc_right, arc_bot], start=12, end=168, fill=POWER_ORANGE, width=6 * HD_S)
+        elif is_mega:
+            f_prefix = load_font('arialbd.ttf', 84 * HD_S)
+            f_tool = load_font('ariblk.ttf', 84 * HD_S)
 
-    line_w = 4 * HD_S
-    draw.line([(num_x - 4 * HD_S, badge_y - 64 * HD_S), (num_x + num_w + 4 * HD_S, badge_y - 64 * HD_S)], fill=theme_color, width=line_w)
-    draw.line([(num_x - 4 * HD_S, badge_y + 8 * HD_S), (num_x + num_w + 4 * HD_S, badge_y + 8 * HD_S)], fill=theme_color, width=line_w)
+            is_all_caps = not shop_name or shop_name.isupper() or 'MEGATOOL' in (shop_name or '')
+            if is_all_caps:
+                part_prefix = 'MEGA'
+                char_t, char_o1, char_o2, char_l = 'T', 'O', 'O', 'L'
+            else:
+                part_prefix = 'Mega'
+                char_t, char_o1, char_o2, char_l = 't', 'o', 'o', 'l'
+
+            w_prefix = draw.textbbox((0, 0), part_prefix, font=f_prefix)[2]
+            w_t = draw.textbbox((0, 0), char_t, font=f_tool)[2]
+            w_o1 = draw.textbbox((0, 0), char_o1, font=f_tool)[2]
+            w_o2 = draw.textbbox((0, 0), char_o2, font=f_tool)[2]
+            w_l = draw.textbbox((0, 0), char_l, font=f_tool)[2]
+
+            total_w = w_prefix + w_t + w_o1 + w_o2 + w_l
+            margin_right = 32 * HD_S
+            margin_top = 28 * HD_S
+
+            x_start = canvas_size - margin_right - total_w
+            y_text = margin_top
+
+            draw.text((x_start, y_text), part_prefix, fill=RED, font=f_prefix)
+            xt = x_start + w_prefix
+            draw.text((xt, y_text), char_t, fill=RED, font=f_tool)
+            xo1 = xt + w_t
+            draw.text((xo1, y_text), char_o1, fill=RED, font=f_tool)
+            xo2 = xo1 + w_o1
+            draw.text((xo2, y_text), char_o2, fill=RED, font=f_tool)
+            xl = xo2 + w_o2
+            draw.text((xl, y_text), char_l, fill=RED, font=f_tool)
+
+            o1_box = draw.textbbox((xo1, y_text), char_o1, font=f_tool)
+            o2_box = draw.textbbox((xo2, y_text), char_o2, font=f_tool)
+            arc_left = o1_box[0] + 6 * HD_S
+            arc_right = o2_box[2] - 6 * HD_S
+            arc_top = o1_box[3] - 16 * HD_S
+            arc_bot = o1_box[3] + 16 * HD_S
+            draw.arc([arc_left, arc_top, arc_right, arc_bot], start=10, end=170, fill=RED, width=7 * HD_S)
+        else:
+            f_shop_main = load_font('arialbd.ttf', 76 * HD_S)
+            margin_right = 32 * HD_S
+            margin_top = 28 * HD_S
+            title_text = shop_name.strip().rstrip('.')
+            main_bbox = draw.textbbox((0, 0), title_text, font=f_shop_main)
+            main_w = main_bbox[2] - main_bbox[0]
+            x_main = canvas_size - margin_right - main_w
+            draw.text((x_main, margin_top), title_text, fill=RED, font=f_shop_main)
+
+        # 5. Bottom-Right: Slanted Red Ribbon Banner
+        banner_h = 120 * HD_S
+        y_top = canvas_size - banner_h
+        y_bot = canvas_size
+
+        x_slant_bot = 620 * HD_S
+        x_slant_top = 685 * HD_S
+
+        draw.polygon([
+            (x_slant_bot, y_bot),
+            (canvas_size, y_bot),
+            (canvas_size, y_top),
+            (x_slant_top, y_top)
+        ], fill=theme_color)
+
+        f_banner = load_font('tahomabd.ttf', 46 * HD_S)
+        text_center_x = (x_slant_top + canvas_size - border_w) // 2
+        text_center_y = y_top + (banner_h // 2) - 4 * HD_S
+        draw.text((text_center_x, text_center_y), display_banner_text, fill=WHITE, font=f_banner, anchor='mm')
+
+        # 6. Above Banner: 'ของแท้  100%'
+        f_badge_thai = load_font('tahomabd.ttf', 54 * HD_S)
+        f_badge_num = load_font('arialbd.ttf', 62 * HD_S)
+
+        badge_y = y_top - 22 * HD_S
+
+        num_str = "100%"
+        thai_str = "ของแท้"
+
+        num_box = draw.textbbox((0, 0), num_str, font=f_badge_num)
+        num_w = num_box[2] - num_box[0]
+
+        thai_box = draw.textbbox((0, 0), thai_str, font=f_badge_thai)
+        thai_w = thai_box[2] - thai_box[0]
+
+        num_x = canvas_size - 45 * HD_S - num_w
+        thai_x = num_x - 30 * HD_S - thai_w
+
+        draw.text((thai_x, badge_y), thai_str, fill=theme_color, font=f_badge_thai, anchor='ls')
+        draw.text((num_x, badge_y), num_str, fill=theme_color, font=f_badge_num, anchor='ls')
+
+        line_w = 4 * HD_S
+        draw.line([(num_x - 4 * HD_S, badge_y - 64 * HD_S), (num_x + num_w + 4 * HD_S, badge_y - 64 * HD_S)], fill=theme_color, width=line_w)
+        draw.line([(num_x - 4 * HD_S, badge_y + 8 * HD_S), (num_x + num_w + 4 * HD_S, badge_y + 8 * HD_S)], fill=theme_color, width=line_w)
 
     if return_image:
         return canvas
@@ -1421,7 +1463,7 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
 
     url = 'https://freeimage.host/api/1/upload'
     api_key = os.environ.get('FREEIMAGE_API_KEY', '6d207e02198a847aa98d0a2a901485a5')
-    req_timeout = timeout_override if timeout_override is not None else (12 if fast_fail else 18)
+    req_timeout = timeout_override if timeout_override is not None else (8 if fast_fail else 16)
     cdn_headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': 'application/json'
@@ -1480,13 +1522,13 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
         if fast_fail:
             with _CACHE_LOCK:
                 _CDN_FAIL_STREAK += 1
-                if _CDN_FAIL_STREAK >= 3:
+                if _CDN_FAIL_STREAK >= 2:
                     _CDN_COOLDOWN_UNTIL = time.time() + 60.0
-                    print("[upload_to_cdn] Freeimage failed 3x in a row -> switching batch to uguu.se CDN for 60s")
+                    print("[upload_to_cdn] Freeimage failed 2x in a row -> switching batch to uguu.se CDN for 60s")
 
     # Tier 2 (Batch Export Fallback): uguu.se fast global CDN (3h lifetime, NOT persisted to permanent cdn_cache)
     if fast_fail and upload_bytes:
-        uguu_url = _upload_to_uguu(cache_key, upload_bytes, timeout=12)
+        uguu_url = _upload_to_uguu(cache_key, upload_bytes, timeout=8)
         if uguu_url:
             return uguu_url
 

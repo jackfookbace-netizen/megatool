@@ -8986,17 +8986,21 @@ toggleListedSort(field) {
                                 let pollMisses = 0;
                                 let pollFinished = false;
                                 const pollStart = Date.now();
-                                const MAX_POLL_MS = 5 * 60 * 1000; // 5-minute safety deadline
+                                let lastProgressAt = Date.now();
+                                let lastProgressSig = '';
+                                const STALL_TIMEOUT_MS = 3 * 60 * 1000; // Abort only if ZERO progress for 3 consecutive minutes
+                                const MAX_POLL_MS = 20 * 60 * 1000;     // 20-minute hard ceiling for huge 30-50 SKU batches
                                 const pollOnce = async () => {
                                     if (pollFinished || exportShopSeq !== this._shopSwitchSeq) {
                                         pollFinished = true;
                                         return;
                                     }
-                                    if (Date.now() - pollStart > MAX_POLL_MS) {
+                                    const nowTs = Date.now();
+                                    if ((nowTs - lastProgressAt > STALL_TIMEOUT_MS) || (nowTs - pollStart > MAX_POLL_MS)) {
                                         pollFinished = true;
                                         this._exportPollTimer = null;
                                         this.exporting = false;
-                                        alert('การสร้างไฟล์ใช้เวลานานเกินกำหนด (5 นาที) กรุณาลองกดสร้างไฟล์ใหม่อีกครั้งครับ');
+                                        alert('การสร้างไฟล์หยุดนิ่งนานเกินกำหนด กรุณาลองกดสร้างไฟล์ใหม่อีกครั้งครับ (รูปที่อัปโหลดไปแล้วระบบแคชไว้ให้ รอบใหม่จะเร็วขึ้นมากครับ)');
                                         this.$nextTick(() => lucide.createIcons());
                                         return;
                                     }
@@ -9007,6 +9011,11 @@ toggleListedSort(field) {
                                             const pData = await this.safeReadJson(pRes);
                                             if (!pData || pollFinished) return;
                                             pollMisses = 0;
+                                            const sig = `${pData.current}|${pData.percent}|${pData.sku}|${pData.status}`;
+                                            if (sig !== lastProgressSig) {
+                                                lastProgressSig = sig;
+                                                lastProgressAt = Date.now();
+                                            }
                                             this.exportProgress = pData;
                                             if (pData.status === 'completed') {
                                                 pollFinished = true;
