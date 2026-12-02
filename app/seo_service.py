@@ -9,6 +9,19 @@ BRAND_THAI_NAMES: Dict[str, str] = {
     "MAKITA": "มากีต้า",
     "MAKTEC": "มาคเทค",
     "POLO": "โปโล",
+    "BOSCH": "บ๊อช",
+    "3M": "3 เอ็ม",
+    "WD-40": "ดับเบิ้ลยูดี-40",
+    "WD40": "ดับเบิ้ลยูดี-40",
+    "MILWAUKEE": "มิลวอกี้",
+    "HIKOKI": "ไฮโคกิ",
+    "HITACHI": "ฮิตาชิ",
+    "PUMPKIN": "พัมคิน",
+    "TOTAL": "โททอล",
+    "ZINSANO": "ซินซาโน่",
+    "RYOBI": "เรียวบิ",
+    "OKURA": "โอคุระ",
+    "ROWEL": "โรเวล",
     "TRANE": "เทรน",
     "EBARA": "เอบาร่า",
     "INGCO": "อิงโก้",
@@ -38,44 +51,51 @@ BRAND_THAI_NAMES: Dict[str, str] = {
 
 SEO_KEYWORD_RULES: List[Dict] = [
     {
-        "triggers": ["เครื่องเจียร์", "เครื่องเจียร", "หินเจียร์", "หินเจียร", "ลูกหมู", "เจียร์ 4", "เจียร 4", "เจียร์4", "เจียร4", "เจียร์ 5", "เจียร์ 7"],
-        "keywords": ["ลูกหมู", "หินเจียร์", "เครื่องเจียร์ไฟฟ้า"],
+        "triggers": ["เครื่องเจียร์", "เครื่องเจียร", "หินเจียร์", "หินเจียร", "ลูกหมู", "เจียร์ 4", "เจียร 4", "เจียร์4", "เจียร4", "เจียร์ 5", "เจียร 5", "เจียร์ 7", "เจียร 7"],
+        "exclude_if_any": ["ใบเจียร์", "ใบเจียร", "ใบตัด", "ใบขัด", "แกน", "สายอ่อน"],
+        "keywords": ["ลูกหมู", "หินเจียร์"],
     },
     {
-        "triggers": ["เครื่องฉีดน้ำ", "ปั๊มอัดฉีด", "เครื่องฉีด"],
+        "triggers": ["เครื่องฉีดน้ำ", "ปั๊มอัดฉีด"],
+        "exclude_if_any": ["สายฉีด", "สายอัดฉีด", "ปืนฉีด", "หัวฉีด", "ข้อต่อ", "กระบอกโฟม"],
         "keywords": ["ปั๊มอัดฉีด", "แรงดันสูง", "ล้างรถ"],
     },
     {
-        "triggers": ["ตัดหญ้า"],
-        "keywords": ["เครื่องตัดหญ้า", "สะพายบ่า", "งานสวน"],
+        "triggers": ["เครื่องตัดหญ้า", "ตัดหญ้าสะพาย"],
+        "exclude_if_any": ["กรรไกร", "ใบตัดหญ้า", "เอ็นตัดหญ้า", "สายสะพาย"],
+        "keywords": ["เครื่องตัดหญ้า", "งานสวน"],
     },
     {
-        "triggers": ["สว่านโรตารี่", "โรตารี่", "sds"],
-        "keywords": ["สว่านโรตารี่", "สว่านกระแทก", "เจาะปูน", "สกัดคอนกรีต", "SDS Plus"],
+        "triggers": ["สว่านโรตารี่", "โรตารี่"],
+        "exclude_if_any": ["ดอกสว่าน", "ดอกเจาะ", "ดอกโรตารี่", "ดอกสกัด"],
+        "keywords": ["สว่านโรตารี่", "เจาะปูน"],
     },
     {
         "triggers": ["ดอกสว่านเจดีย์", "สว่านเจดีย์", "step drill"],
-        "keywords": ["ดอกสว่านคว้านรู", "เจาะเหล็ก", "สแตนเลส"],
+        "keywords": ["ดอกสว่านคว้านรู", "เจาะเหล็ก"],
     },
     {
         "triggers": ["ดอกสว่าน", "ดอกเจาะ", "ดอกโรตารี่"],
-        "keywords": ["ดอกเจาะปูน", "ดอกเจาะเหล็ก"],
+        "keywords": ["ดอกสว่าน", "งานช่าง"],
     },
     {
-        "triggers": ["สว่านกระแทกชุด", "สว่านแบต", "สว่านไร้สาย", "12v", "20v", "dcjz"],
-        "keywords": ["สว่านไร้สาย", "สว่านแบต", "ไขควงไร้สาย"],
+        "triggers": ["สว่านกระแทกชุด", "สว่านแบต", "สว่านไร้สาย", "dcjz"],
+        "exclude_if_any": ["ดอกสว่าน", "หัวสว่าน", "แบตเตอรี่", "แท่นชาร์จ"],
+        "keywords": ["สว่านไร้สาย", "สว่านแบต"],
     },
     {
         "triggers": ["สว่านไฟฟ้า", "สว่านไขควง", "สว่าน 3/8", "สว่าน 1/2", "สว่าน 10", "สว่าน 13", "สว่าน"],
-        "keywords": ["สว่านไฟฟ้า", "เจาะเหล็ก", "เจาะไม้", "ขันสกรู"],
+        "exclude_if_any": ["ดอกสว่าน", "หัวสว่าน", "แท่นจับ", "โรตารี่", "ไร้สาย", "แบต"],
+        "keywords": ["สว่านไฟฟ้า", "เจาะเหล็ก", "เจาะไม้"],
     },
     {
         "triggers": ["ปั๊มจุ่ม", "ปั๊มแช่", "ไดโว่"],
-        "keywords": ["ปั๊มแช่", "ไดโว่", "สูบน้ำ", "ดูดน้ำ"],
+        "keywords": ["ปั๊มแช่", "ไดโว่", "สูบน้ำ"],
     },
     {
         "triggers": ["ปั๊มน้ำ", "ปั๊มอัตโนมัติ", "ปั๊มหอยโข่ง"],
-        "keywords": ["ปั๊มสูบน้ำ", "ปั๊มน้ำบ้าน", "การเกษตร"],
+        "exclude_if_any": ["ปั๊มอัดจารบี", "ปั๊มน้ำมันมือหมุน", "ปั๊มลม"],
+        "keywords": ["ปั๊มสูบน้ำ", "ปั๊มน้ำบ้าน"],
     },
     {
         "triggers": ["พัดลมอุต", "ดูดเป่า", "พัดลมท่อ", "sht-"],
@@ -83,11 +103,13 @@ SEO_KEYWORD_RULES: List[Dict] = [
     },
     {
         "triggers": ["เลื่อยวงเดือน"],
+        "exclude_if_any": ["ใบเลื่อย"],
         "keywords": ["เลื่อยไฟฟ้า", "เลื่อยตัดไม้"],
     },
     {
         "triggers": ["แท่นตัด", "เครื่องตัด 14", "เครื่องตัด14", "ไฟเบอร์ตัด"],
-        "keywords": ["แท่นตัดไฟเบอร์", "เครื่องตัดเหล็ก", "14 นิ้ว"],
+        "exclude_if_any": ["ใบตัด"],
+        "keywords": ["แท่นตัดไฟเบอร์", "เครื่องตัดเหล็ก"],
     },
     {
         "triggers": ["เทปพันสายไฟ", "temflex"],
@@ -95,61 +117,76 @@ SEO_KEYWORD_RULES: List[Dict] = [
     },
     {
         "triggers": ["คีมล็อค"],
-        "keywords": ["คีมล็อค", "VISE-GRIP", "จับท่อ"],
+        "keywords": ["คีมล็อค", "งานช่าง"],
     },
     {
         "triggers": ["คีมปาก", "คีมตัด", "คีมรวม"],
-        "keywords": ["คีมช่าง", "ด้ามหุ้มฉนวน", "CR-V"],
+        "keywords": ["คีมช่าง", "เครื่องมือช่าง"],
     },
     {
         "triggers": ["ปั๊มลม", "ถังลม"],
-        "keywords": ["ปั๊มลมไฟฟ้า", "ถังลม", "เติมลม"],
+        "exclude_if_any": ["สายลม", "ปืนเป่าลม", "เกจวัดลม"],
+        "keywords": ["ปั๊มลมไฟฟ้า", "เติมลม"],
     },
     {
-        "triggers": ["ตู้เชื่อม", "เครื่องเชื่อม", "igbt", "arc2", "arc1", "mig", "tig"],
-        "keywords": ["ตู้เชื่อม", "เครื่องเชื่อม", "อินเวอร์เตอร์", "MMA", "IGBT"],
+        "triggers": ["ตู้เชื่อม", "เครื่องเชื่อม", r"\bigbt\b", r"\barc\d", r"\bmig\d", r"\btig\d", r"\btig\b"],
+        "exclude_if_any": ["คีมจับ", "สายเชื่อม", "ลวดเชื่อม", "หน้ากากเชื่อม", "ถุงมือเชื่อม"],
+        "keywords": ["ตู้เชื่อม", "เครื่องเชื่อมอินเวอร์เตอร์"],
     },
     {
         "triggers": ["เครื่องจี้ปูน", "จี้ปูน"],
-        "keywords": ["เครื่องสั่นคอนกรีต", "สายจี้ปูน", "งานก่อสร้าง"],
+        "keywords": ["เครื่องสั่นคอนกรีต", "งานก่อสร้าง"],
     },
     {
         "triggers": ["เลเซอร์", "ระดับน้ำเลเซอร์", "วัดระดับ"],
-        "keywords": ["ระดับน้ำเลเซอร์", "เครื่องวัดระดับ", "งานช่าง"],
+        "keywords": ["ระดับน้ำเลเซอร์", "เครื่องวัดระดับ"],
     },
     {
         "triggers": ["เครื่องยนต์เบนซิน", "เครื่องยนต์อเนกประสงค์", "เครื่องยนต์เอนกประสงค์"],
-        "keywords": ["เครื่องยนต์เอนกประสงค์", "4 จังหวะ", "การเกษตร"],
+        "keywords": ["เครื่องยนต์เอนกประสงค์", "การเกษตร"],
     },
     {
         "triggers": ["จารบี", "จาระบี"],
-        "keywords": ["จาระบีทนความร้อน", "จารบีงานหนัก", "หล่อลื่นลูกปืน"],
+        "keywords": ["จาระบี", "หล่อลื่นลูกปืน"],
     },
     {
         "triggers": ["โบลเวอร์", "เครื่องเป่าลม"],
-        "keywords": ["โบลเวอร์", "เป่าฝุ่น", "ดูดฝุ่น"],
+        "exclude_if_any": ["ปืนเป่าลม"],
+        "keywords": ["โบลเวอร์", "เป่าฝุ่น"],
     },
     {
         "triggers": ["เครื่องดูดฝุ่น", "ดูดฝุ่น"],
-        "keywords": ["ดูดฝุ่นแห้ง-เปียก", "ดูดน้ำ"],
+        "exclude_if_any": ["ถุงเก็บฝุ่น", "ไส้กรอง"],
+        "keywords": ["เครื่องดูดฝุ่น", "งานช่าง"],
     },
     {
         "triggers": ["กบไสไม้"],
+        "exclude_if_any": ["ใบกบ"],
         "keywords": ["กบไฟฟ้า", "ไสไม้"],
     },
     {
         "triggers": ["จิ๊กซอ", "เลื่อยชัก"],
+        "exclude_if_any": ["ใบเลื่อย", "ใบจิ๊กซอ"],
         "keywords": ["เลื่อยฉลุ", "ตัดไม้"],
     },
     {
         "triggers": ["เครื่องขัดกระดาษทราย", "ขัดกระดาษทราย", "ขัดสี"],
-        "keywords": ["เครื่องขัดไม้", "ขัดสีรถ"],
+        "exclude_if_any": ["กระดาษทราย", "ใบขัด", "ฟองน้ำ"],
+        "keywords": ["เครื่องขัด", "งานไม้"],
     },
     {
         "triggers": ["ประแจ", "ชุดบล็อก", "ลูกบล็อก", "ด้ามฟรี"],
-        "keywords": ["เหล็ก CR-V", "เครื่องมือช่าง"],
+        "keywords": ["เครื่องมือช่าง"],
     },
 ]
+
+def _trigger_matches(trigger: str, text_lower: str) -> bool:
+    """Matches regex-anchored triggers (\\b...) via re.search, and plain Thai/ASCII triggers safely."""
+    if trigger.startswith(r"\b") or trigger.endswith(r"\b") or r"\d" in trigger:
+        return bool(re.search(trigger, text_lower, flags=re.IGNORECASE))
+    if re.fullmatch(r"[a-z0-9]+", trigger):
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(trigger)}(?![a-z0-9])", text_lower, flags=re.IGNORECASE))
+    return trigger.lower() in text_lower
 
 CONSUMABLE_OR_HANDTOOL_TRIGGERS = [
     "temflex", "เทป", "ดอกสว่าน", "ใบตัด", "ใบเจียร์", "ใบเลื่อย",
@@ -193,6 +230,19 @@ def get_brand_thai_name(brand: str) -> str:
     return ""
 
 
+def _build_flexible_brand_pattern(brand: str) -> str:
+    """Matches brand variants regardless of spaces/hyphens (e.g. DONGCHENG matches 'DONG CHENG' and 'DONG-CHENG')."""
+    compact = re.sub(r"[\s\-]+", "", (brand or "").strip())
+    if not compact:
+        return ""
+    if compact.upper() == "DONGCHENG":
+        return r"DONG[\s\-]*CHENG"
+    parts = [re.escape(p) for p in re.split(r"[\s\-]+", brand.strip()) if p]
+    if len(parts) > 1:
+        return r"[\s\-]*".join(parts)
+    return re.escape(brand.strip())
+
+
 def _extract_model_and_clean_lead(brand: str, raw_name: str, sku: str):
     """
     Separates (model_code, clean_product_body) so the title can ALWAYS follow the
@@ -201,8 +251,10 @@ def _extract_model_and_clean_lead(brand: str, raw_name: str, sku: str):
     """
     clean = (raw_name or "").strip()
     if brand:
-        clean = re.sub(rf"^\[?{re.escape(brand)}(?:\s+แท้\s*100%)?\]?\s*", "", clean, flags=re.IGNORECASE).strip()
-        clean = re.sub(rf"\(\s*{re.escape(brand)}\s*\)", "", clean, flags=re.IGNORECASE).strip()
+        b_pat = _build_flexible_brand_pattern(brand)
+        if b_pat:
+            clean = re.sub(rf"^\[?{b_pat}(?:\s+แท้\s*100%)?\]?\s*", "", clean, flags=re.IGNORECASE).strip()
+            clean = re.sub(rf"\(\s*{b_pat}\s*\)", "", clean, flags=re.IGNORECASE).strip()
 
     clean = re.sub(r"\[.*?\]", "", clean).strip()
     clean = re.sub(r"\(\s*ใหม่\s*\)", "", clean).strip()
@@ -218,20 +270,29 @@ def _extract_model_and_clean_lead(brand: str, raw_name: str, sku: str):
     clean = re.sub(r'(\d+(?:\.\d+)?)\s*MM\b', r' \1 มม. ', clean, flags=re.IGNORECASE)
     clean = re.sub(r'(\d+(?:\.\d+)?)\s*KG\b', r' \1 กก. ', clean, flags=re.IGNORECASE)
     clean = re.sub(r'(?<=[A-Za-z0-9])-(?=[\u0E00-\u0E7F])|(?<=[\u0E00-\u0E7F])-(?=[\u0E00-\u0E7F])', ' ', clean)
-    clean = re.sub(r'([A-Za-z0-9])([\u0E00-\u0E7F])', r'\1 \2', clean)
+    clean = re.sub(r'([A-Za-z0-9\+])([\u0E00-\u0E7F])', r'\1 \2', clean)
     clean = re.sub(r'([\u0E00-\u0E7F])([A-Za-z0-9])', r'\1 \2', clean)
     clean = re.sub(r'\s*,\s*', ' ', clean)
     clean = re.sub(r'\s*(?:ของแท้\s*100%|ของแท้มาตรฐานโรงงาน|มาตรฐานโรงงาน|ของแท้\s*ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?|ประกันศูนย์(?:\s*\d+\s*(?:ปี|เดือน|วัน))?)\s*$', '', clean).strip()
     clean = re.sub(r"\s+", " ", clean)
 
-    # Check if clean starts with a model code token (e.g. "ARC210D เครื่องเชื่อม 1PH", "DCJZ1202I MAX-12V สว่านกระแทก...")
+    # Check if clean starts with a model code token (supports letters+digits, digits+letters like 9553NB, and '+' like ARC200D+)
     model_code = ""
-    m_lead = re.match(r"^(?:รุ่น\s+)?([A-Z]{1,6}[A-Z0-9\-/]*\d[A-Z0-9\-/]*)\s+((?:MAX-\d+V\s+)?[\u0E00-\u0E7F].*)$", clean, flags=re.IGNORECASE)
+    m_lead = re.match(
+        r"^(?:รุ่น\s+)?([A-Z0-9][A-Z0-9\-/+]{1,22})\s+((?:MAX-\d+V\s+)?[\u0E00-\u0E7F].*)$",
+        clean,
+        flags=re.IGNORECASE,
+    )
     if m_lead:
         cand = m_lead.group(1).strip()
         rest = m_lead.group(2).strip()
-        # Make sure cand isn't just a bare unit like "12V" or "800W" or "4"
-        if len(cand) >= 3 and re.search(r"[A-Za-z]", cand) and re.search(r"\d", cand) and not re.match(r"^\d+(?:V|W|A|MM|KG|HP|M|L)$", cand, flags=re.IGNORECASE):
+        # Require letters+digits and reject bare spec units like "12V", "800W", "3/8"
+        if (
+            len(cand) >= 3
+            and re.search(r"[A-Za-z]", cand)
+            and re.search(r"\d", cand)
+            and not re.match(r"^\d+(?:\.\d+)?(?:V|W|A|MM|KG|HP|M|L|BAR|PSI|T|PCS)$", cand, flags=re.IGNORECASE)
+        ):
             model_code = cand.upper() if cand.islower() else cand
             clean = rest
             # Move leading voltage tag like "MAX-12V สว่าน..." after core Thai type -> "สว่าน... 12V"
@@ -239,11 +300,11 @@ def _extract_model_and_clean_lead(brand: str, raw_name: str, sku: str):
             if m_volt:
                 clean = f"{m_volt.group(3).strip()} {m_volt.group(2).upper()}"
 
-    # Also check for inline "รุ่น XXX" already in name
+    # Also check for inline "รุ่น XXX" already in name (supports '+' like ARC200D+)
     if not model_code:
-        m_inline = re.search(r"รุ่น\s+([A-Z0-9][A-Z0-9\-_/.]{1,20})", clean, flags=re.IGNORECASE)
+        m_inline = re.search(r"รุ่น\s+([A-Z0-9][A-Z0-9\-_/.+]{1,22})", clean, flags=re.IGNORECASE)
         if m_inline:
-            model_code = m_inline.group(1).strip()
+            model_code = m_inline.group(1).strip().rstrip(".,")
             clean = (clean[:m_inline.start()] + " " + clean[m_inline.end():]).strip()
             clean = re.sub(r"\s+", " ", clean)
 
@@ -263,10 +324,10 @@ def _extract_model_and_clean_lead(brand: str, raw_name: str, sku: str):
     elif re.match(r"^จารบี/จาระบี", clean):
         clean = re.sub(r"^จารบี/จาระบี", "จาระบี จารบี", clean)
 
-    # Clean "(เขียว)" -> " แสงเขียว " for laser levels
+    # Clean "(เขียว)" / "สีเขียว" -> " แสงเขียว " for laser levels (never produce "สี แสงเขียว")
     if "เลเซอร์" in clean:
-        clean = re.sub(r"\(\s*เขียว\s*\)|(?<!แสง)เขียว", " แสงเขียว ", clean)
-        clean = re.sub(r"\(\s*แดง\s*\)|(?<!แสง)แดง", " แสงแดง ", clean)
+        clean = re.sub(r"\(\s*สี?เขียว\s*\)|(?<!แสง)สีเขียว|(?<!แสง)เขียว", " แสงเขียว ", clean)
+        clean = re.sub(r"\(\s*สี?แดง\s*\)|(?<!แสง)สีแดง|(?<!แสง)แดง", " แสงแดง ", clean)
 
     # Remove awkward "(เครื่อง)" suffix & add clean spaces around "(3 ระบบ)"
     clean = re.sub(r"\(\s*เครื่อง\s*\)", " ", clean)
@@ -292,8 +353,12 @@ def _extract_specs_from_description(description: str, clean_lower: str) -> List[
     desc = str(description)
     specs: List[str] = []
 
-    # 1. Welding current range (e.g. "20-200 แอมป์", "20-180 แอมป์")
-    if any(k in clean_lower for k in ("เชื่อม", "arc", "mig", "tig", "igbt")):
+    # 1. Welding current range (word-boundary guarded so POLO TIGER never matches 'tig'!)
+    is_welder = (
+        any(k in clean_lower for k in ("เชื่อม",))
+        or bool(re.search(r"\b(?:arc\d|mig\d|tig\d|tig|mig|igbt)\b", clean_lower, flags=re.IGNORECASE))
+    ) and not any(ex in clean_lower for ex in ("คีมจับ", "สายเชื่อม", "ลวดเชื่อม", "หน้ากาก", "ถุงมือ"))
+    if is_welder:
         m_amp = re.search(r"(\d{2,3}\s*[-–]\s*\d{2,3})\s*(?:แอมป์|A\b)", desc, flags=re.IGNORECASE)
         if m_amp and m_amp.group(1).replace(" ", "") not in clean_lower.replace(" ", ""):
             rng = re.sub(r"\s*", "", m_amp.group(1))
@@ -302,7 +367,7 @@ def _extract_specs_from_description(description: str, clean_lower: str) -> List[
             specs.append("Lift TIG")
 
     # 2. Pressure washer specs (watts, bar, hose length)
-    if any(k in clean_lower for k in ("ฉีดน้ำ", "อัดฉีด")):
+    if any(k in clean_lower for k in ("ฉีดน้ำ", "อัดฉีด")) and not any(ex in clean_lower for ex in ("สายฉีด", "สายอัดฉีด", "ปืนฉีด", "หัวฉีด")):
         if not re.search(r"\d+\s*(?:w|วัตต์)", clean_lower):
             m_w = re.search(r"(\d{3,4})\s*(?:วัตต์|W\b)", desc, flags=re.IGNORECASE)
             if m_w:
@@ -315,18 +380,69 @@ def _extract_specs_from_description(description: str, clean_lower: str) -> List[
         if m_hose and "สายยาว" not in clean_lower:
             specs.append(f"สายยาว {m_hose.group(1)} ม.")
 
-    # 3. Rotary hammer impact energy (Joules) or SDS Plus
-    if "โรตารี่" in clean_lower:
+    # 3. Rotary hammer SDS Plus (only when explicitly confirmed in KTW description!)
+    if "โรตารี่" in clean_lower and "ดอก" not in clean_lower:
         if re.search(r"sds[\s\-]*plus", desc, flags=re.IGNORECASE) and "sds" not in clean_lower:
             specs.append("SDS Plus")
 
-    # 4. Grease high-temp rating (e.g. "260°C" / "300°C")
+    # 4. Vacuum wet/dry (only when explicitly confirmed in KTW description!)
+    if "ดูดฝุ่น" in clean_lower and any(k in desc.lower() for k in ("ดูดน้ำ", "เปียก", "wet")):
+        if "ดูดน้ำ" not in clean_lower and "เปียก" not in clean_lower:
+            specs.append("ดูดฝุ่นแห้ง-เปียก")
+
+    # 5. Grease high-temp rating (e.g. "260°C" / "300°C")
     if any(k in clean_lower for k in ("จารบี", "จาระบี")):
         m_temp = re.search(r"(\d{3})\s*°?\s*C", desc)
         if m_temp and m_temp.group(1) not in clean_lower:
             specs.append(f"ทนร้อน {m_temp.group(1)}°C")
 
     return specs
+
+
+def extract_warranty_from_detail(detail: dict) -> str:
+    """Extracts official warranty period from KTW product detail classifications or description."""
+    if not isinstance(detail, dict):
+        return ""
+    for cl in detail.get("classifications") or []:
+        for feat in (cl.get("features") or []):
+            fname = str(feat.get("name") or "")
+            if "ประกัน" in fname or "warranty" in fname.lower():
+                vals = feat.get("featureValues") or []
+                if vals and vals[0].get("value"):
+                    v = str(vals[0]["value"]).strip()
+                    if v and v not in ("-", "ไม่มี", "none", "None"):
+                        return v
+    desc = str(detail.get("description") or "") + " " + str(detail.get("summary") or "")
+    m_w = re.search(r"รับประกัน\s*(?:ศูนย์)?\s*(\d+\s*(?:ปี|เดือน))", desc)
+    if m_w:
+        return m_w.group(1).strip()
+    return ""
+
+
+def build_recommended_seo_title_from_detail(
+    sku: str,
+    detail: dict = None,
+    brand: str = "",
+    raw_name: str = "",
+    is_variation_group: bool = False,
+) -> str:
+    """Single Source of Truth helper: builds Shopee SEO v3 title using real KTW detail specs & warranty."""
+    from app.ktw_service import clean_brand_name
+    det = detail if isinstance(detail, dict) else {}
+    resolved_brand = (brand or "").strip()
+    if not resolved_brand or resolved_brand.upper() in ("KTW", "OTHER", "GENUINE"):
+        resolved_brand = clean_brand_name(det.get("manufacturer"), sku)
+    resolved_name = (raw_name or det.get("name") or sku or "").strip()
+    desc = (det.get("description") or det.get("summary") or "") if det else ""
+    war = extract_warranty_from_detail(det) if det else ""
+    return build_shopee_seo_title(
+        resolved_brand,
+        resolved_name,
+        sku,
+        is_variation_group=is_variation_group,
+        warranty=war,
+        description=desc,
+    )
 
 
 def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variation_group: bool = False, warranty: str = "", description: str = "") -> str:
@@ -336,7 +452,7 @@ def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variatio
     Modeled directly on top-selling Shopee Mall (POLO 978 sales) and 1k-7k+ hardware stores (JumboA, Eaksteel, INGCO, DONG CHENG).
     """
     brand = (brand or "").strip()
-    if brand.upper() in ("KTW", "OTHER"):
+    if brand.upper() in ("KTW", "OTHER", "GENUINE"):
         brand = ""
 
     model_code, clean_name = _extract_model_and_clean_lead(brand, raw_name, sku)
@@ -345,13 +461,16 @@ def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variatio
     # Extract real numeric specs from KTW description (Amps, Bar, Watts, Hose length, Temp)
     desc_specs = _extract_specs_from_description(description, clean_lower)
 
-    # Collect high-volume SEO search keywords not yet in title
+    # Collect high-volume SEO search keywords not yet in title (with word-boundary + accessory guards)
     is_special_drill = any(x in clean_lower for x in ("โรตารี่", "ไร้สาย", "12v", "20v", "dcjz", "sds"))
     added_kw: List[str] = []
     for rule in SEO_KEYWORD_RULES:
         if is_special_drill and rule["keywords"][0] == "สว่านไฟฟ้า":
             continue
-        if any(tr.lower() in clean_lower for tr in rule["triggers"]):
+        excludes = rule.get("exclude_if_any") or []
+        if excludes and any(ex.lower() in clean_lower for ex in excludes):
+            continue
+        if any(_trigger_matches(tr, clean_lower) for tr in rule["triggers"]):
             for kw in rule["keywords"]:
                 if kw.lower() not in clean_lower and kw.lower() not in [k.lower() for k in added_kw]:
                     added_kw.append(kw)
@@ -377,12 +496,15 @@ def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variatio
     if is_handtool_or_consumable and not clean_war:
         trust_suffix = "ของแท้ 100%"
     elif clean_war:
-        trust_suffix = f"ประกันศูนย์ {clean_war}"
+        if clean_war.startswith(("ประกัน", "รับประกัน")):
+            trust_suffix = clean_war
+        else:
+            trust_suffix = f"ประกันศูนย์ {clean_war}"
     else:
         b_up = brand.upper()
         if "JASIC" in b_up:
             trust_suffix = "ประกันศูนย์ 2 ปี"
-        elif any(x in b_up for x in ("MAKITA", "MAKTEC", "POLO", "DONG", "DEWALT", "KARCHER", "EBARA", "INGCO", "STANLEY")):
+        elif any(x in b_up for x in ("MAKITA", "MAKTEC", "POLO", "DONG", "DEWALT", "KARCHER", "EBARA", "INGCO", "STANLEY", "BOSCH")):
             trust_suffix = "ประกันศูนย์ 1 ปี"
         else:
             trust_suffix = "ของแท้ ประกันศูนย์"
@@ -413,22 +535,22 @@ def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variatio
 SHOPEE_CAT_RULES = [
     # 1. หมวดเครื่องมือไฟฟ้าหลัก (Power Tools)
     (["ฉีดน้ำ", "อัดฉีด"], 101802),                           # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องฉีดน้ำ
-    (["เจียร์", "ลูกหมู", "ขัดสี", "ขัดกระดาษทราย", "เครื่องขัด"], 101808),  # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องขัด และอุปกรณ์
+    (["เจียร์", "เจียร", "ลูกหมู", "ขัดสี", "ขัดกระดาษทราย", "เครื่องขัด"], 101808),  # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องขัด และอุปกรณ์
     (["เลื่อย", "วงเดือน", "แท่นตัด", "ตัด 14", "ไฟเบอร์ตัด", "จิ๊กซอ", "เลื่อยชัก", "ตัดกระเบื้อง"], 101801), # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องตัด เลื่อย และอุปกรณ์
     (["สว่าน", "โรตารี่", "ไขควง", "สว่านแบต", "ดอกสว่าน", "สว่านแท่น"], 101800),     # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/สว่าน และอุปกรณ์
     (["ปั๊มลม", "ถังลม"], 101807),                              # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องปั๊มลม และอุปกรณ์
-    (["เชื่อม", "บัดกรี", "ลวดเชื่อม", "ตู้เชื่อม"], 101809),       # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องเชื่อม บัดกรี และอุปกรณ์
+    (["เชื่อม", "บัดกรี", "ลวดเชื่อม", "ตู้เชื่อม", "สายดิน"], 101809),       # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องเชื่อม บัดกรี และอุปกรณ์
     (["เป่าลม", "โบลเวอร์", "เป่าฝุ่น"], 101810),                  # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องเป่าลม
     (["เครื่องกำเนิด", "ปั่นไฟ", "เครื่องกำเนิดไฟฟ้า"], 101803),     # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/เครื่องกำเนิดไฟฟ้า
 
     # 2. หมวดสวนและเกษตร (Garden)
     (["ตัดหญ้า", "เครื่องตัดหญ้า", "กรรไกรตัดหญ้า", "กรรไกรตัดกิ่ง"], 101185), # เครื่องใช้ในบ้าน/สวน/เครื่องตัดหญ้า
     (["สายยาง", "รดน้ำ", "สปริงเกอร์", "ข้อต่อสายยาง"], 101182),     # เครื่องใช้ในบ้าน/สวน/ระบบน้ำ
-    (["ปุ๋ย", "ดิน", "เพาะปลูก"], 101179),                      # เครื่องใช้ในบ้าน/สวน/ปุ๋ย
+    (["ปุ๋ย", "ดินปลูก", "ดินผสม", "เพาะปลูก"], 101179),            # เครื่องใช้ในบ้าน/สวน/ปุ๋ย
     (["กระถาง", "อุปกรณ์จัดสวน"], 101183),                       # เครื่องใช้ในบ้าน/สวน/อุปกรณ์จัดสวน
 
     # 3. หมวดระบบน้ำ ปั๊มน้ำ (Plumbing & Pumps)
-    (["ปั๊มจุ่ม", "ปั๊มแช่", "ไดโว่", "ปั๊มน้ำ", "สูบน้ำ", "แช่ดูดโคลน", "ปั๊มอัตโนมัติ", "ปั๊มเปลอย"], 101192), # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/ปั๊มน้ำ ถังน้ำ และอุปกรณ์เสริม
+    (["ปั๊มจุ่ม", "ปั๊มแช่", "ไดโว่", "ปั๊มน้ำ", "สูบน้ำ", "แช่ดูดโคลน", "ปั๊มอัตโนมัติ", "ปั๊มเปลือย", "ปั๊มเปลอย"], 101192), # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/ปั๊มน้ำ ถังน้ำ และอุปกรณ์เสริม
 
     # 4. หมวดเครื่องมือช่างพื้นฐาน (Hand Tools)
     (["ประแจ", "บล็อก", "ชุดบล็อก", "ด้ามฟรี", "ประแจปอนด์"], 101796), # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เครื่องมือช่าง/ประแจ
@@ -445,7 +567,7 @@ SHOPEE_CAT_RULES = [
     (["รถเข็น", "ล้อรถเข็น"], 101195),                          # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/รถเข็น
     (["ถุงมือ", "หน้ากาก", "แว่นตานิรภัย", "รองเท้าเซฟตี้", "หมวกนิรภัย"], 101187), # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/ถุงมือและหน้ากาก
     (["เทป", "กาว", "ซิลิโคน", "กาวตะปู", "กาวช้าง"], 101186),      # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/เทปและกาว
-    (["สี", "แปรงทาสี", "ลูกกลิ้ง", "ทินเนอร์"], 101190),          # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/สีและอุปกรณ์ทาสี
+    (["สีทาบ้าน", "สีทาเหล็ก", "สีน้ำมัน", "สีสเปรย์", "สีรองพื้น", "สีกันสนิม", "แปรงทาสี", "ลูกกลิ้ง", "ทินเนอร์"], 101190), # เครื่องใช้ในบ้าน/เครื่องมือและอุปกรณ์ปรับปรุงบ้าน/สีและอุปกรณ์ทาสี
     (["แม่แรง", "ยกรถ", "ประแจถอดล้อ"], 102504),                 # อะไหล่และอุปกรณ์เสริมยานยนต์/เครื่องมือช่างยานยนต์/Lift/แม่แรง
     (["เครื่องดูดฝุ่น", "ดูดฝุ่น"], 100177),                      # เครื่องใช้ไฟฟ้าภายในบ้าน/เครื่องใช้ไฟฟ้าขนาดเล็กภายในบ้าน/เครื่องดูดฝุ่น และ อุปกรณ์ดูแลพื้น
 ]
@@ -463,11 +585,13 @@ def detect_shopee_category(raw_name: str, brand: str = "") -> int:
 def auto_clean_option_name(raw_name: str, sku: str = "", brand: str = "") -> str:
     name = (raw_name or "").strip()
     if brand:
-        name = re.sub(rf"^\[?{re.escape(brand)}\]?\s*", "", name, flags=re.IGNORECASE).strip()
+        b_pat = _build_flexible_brand_pattern(brand)
+        if b_pat:
+            name = re.sub(rf"^\[?{b_pat}\]?\s*", "", name, flags=re.IGNORECASE).strip()
     name = re.sub(r"\[.*?\]", "", name).strip()
     
     # Try finding model code
-    model_match = re.match(r"^([A-Za-z0-9\-_/]+(?:\s*[0-9]+[A-Za-z0-9\-]*)?)", name)
+    model_match = re.match(r"^([A-Za-z0-9\-_/+]+(?:\s*[0-9]+[A-Za-z0-9\-+]*)?)", name)
     model = model_match.group(1).strip() if model_match else ""
     
     spec = ""
@@ -493,37 +617,9 @@ def auto_clean_option_name(raw_name: str, sku: str = "", brand: str = "") -> str
     elif model:
         candidate = model
     else:
-        clean_sku = sku.split("-")[-1] if "-" in sku else sku
-        candidate = f"รุ่น {clean_sku}" if clean_sku else name
+        sku_model = _extract_model_code_from_sku(sku, "") or (sku.split("-")[-1] if "-" in sku else sku)
+        candidate = f"รุ่น {sku_model}" if sku_model else name
         
     if len(candidate) > 20:
         candidate = candidate[:20]
     return candidate.strip()
-
-def get_brand_warranty_info(brand: str) -> dict:
-    b = (brand or "").upper().strip()
-    if "MAKITA" in b or "MAKTEC" in b or "MT" in b:
-        return {
-            "period": "1 ปี",
-            "text": "• การรับประกัน: ประกันศูนย์แท้ 1 ปีเต็ม (มีใบรับประกันในกล่อง พร้อมลงทะเบียนออนไลน์ได้)"
-        }
-    elif "POLO" in b:
-        return {
-            "period": "1 ปี",
-            "text": "• การรับประกัน: ประกันศูนย์แท้ 1 ปีเต็ม (มีใบรับประกันศูนย์แนบในกล่อง)"
-        }
-    elif "JASIC" in b:
-        return {
-            "period": "1 ปี - 2 ปี",
-            "text": "• การรับประกัน: ประกันศูนย์แท้ 1 - 2 ปีเต็ม (มีใบรับประกันศูนย์แนบในกล่อง)"
-        }
-    elif "3M" in b:
-        return {
-            "period": "รับประกันของแท้",
-            "text": "• การรับประกัน: สินค้าของแท้ 3M Thailand 100% ส่งตรงจากตัวแทนจำหน่ายมาตรฐาน"
-        }
-    else:
-        return {
-            "period": "1 ปี",
-            "text": "• การรับประกัน: ประกันศูนย์แท้ 1 ปีเต็ม (มีใบรับประกันในกล่อง)"
-        }

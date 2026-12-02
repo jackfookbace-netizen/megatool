@@ -20,7 +20,7 @@ _init_storage()
 _LAST_STOCK_REFRESH = 0
 _STOCK_REFRESH_INTERVAL = 30  # refresh live warehouse stock every 30s
 
-def _read_all_raw() -> Dict[str, Dict[str, dict]]:
+def _read_all_raw(raise_on_corrupt: bool = False) -> Dict[str, Dict[str, dict]]:
     """
     Reads the persistent JSON and ensures it is structured as:
     {
@@ -29,28 +29,24 @@ def _read_all_raw() -> Dict[str, Dict[str, dict]]:
     }
     Automatically migrates legacy single-shop format.
     """
-    try:
-        if not os.path.exists(DATA_FILE):
-            return {"shop_1": {}, "shop_2": {}}
-        with open(DATA_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            
-        # Detect legacy format (root keys are SKUs instead of shop IDs)
+    from app.storage_service import load_json_store, get_store_lock
+    with get_store_lock("listed_products.json"):
+        data = load_json_store(
+            "listed_products.json",
+            default=lambda: {"shop_1": {}, "shop_2": {}},
+            raise_on_corrupt=raise_on_corrupt,
+        )
         if data and isinstance(data, dict):
             first_key = next(iter(data.keys()))
             if not first_key.startswith("shop_"):
-                # Migrate legacy single shop to shop_1
                 migrated = {"shop_1": data, "shop_2": {}}
                 _write_all_raw(migrated)
                 return migrated
-            # Ensure at least shop_1 and shop_2 exist
             if "shop_1" not in data:
                 data["shop_1"] = {}
             if "shop_2" not in data:
                 data["shop_2"] = {}
             return data
-    except Exception as e:
-        print("Error reading raw listed_products.json:", e)
     return {"shop_1": {}, "shop_2": {}}
 
 def _write_all_raw(data: Dict[str, Dict[str, dict]]):
@@ -63,11 +59,14 @@ _SYNC_IN_PROGRESS = False
 _SYNC_LOCK = threading.Lock()
 
 def _enrich_listed_item(item: dict) -> dict:
-    """Computes live net profit, margin percentage, stock alerts, and margin alerts."""
+    """Computes live net profit, margin percentage, stock alerts, and margin alerts using the shop's configured fee_rate."""
+    shop = get_shop(item.get("shop_id") or "shop_1")
+    fee_rate = float(shop.get("fee_rate", 0.28))
+    min_profit_cfg = float(shop.get("min_profit", 30.0))
     price = float(item.get("price") or 0.0)
     cost = float(item.get("cost_price") or 0.0)
     stock = int(item.get("stock") or 0)
-    net_after_fee = round(price * 0.72, 2)  # Shopee ~28% fee
+    net_after_fee = round(price * max(0.0, 1.0 - fee_rate), 2)
     net_profit = round(net_after_fee - cost, 2) if cost > 0 else 0.0
     margin_pct = round((net_profit / cost) * 100.0, 1) if cost > 0 else 0.0
 
@@ -82,7 +81,7 @@ def _enrich_listed_item(item: dict) -> dict:
 
     if cost > 0 and net_profit <= 0:
         item["margin_alert"] = "loss"
-    elif cost > 0 and (net_profit < 30.0 and margin_pct < 7.0):
+    elif cost > 0 and (net_profit < min_profit_cfg or margin_pct < 7.0):
         item["margin_alert"] = "low"
     else:
         item["margin_alert"] = "ok"
@@ -98,12 +97,14 @@ def _sync_live_ktw_stock_and_cost(force_refresh: bool = False):
 
     try:
         from app.ktw_service import get_product_detail, clean_brand_name, extract_product_images
+        from app.storage_service import get_store_lock
         from concurrent.futures import ThreadPoolExecutor
 
         raw_data = _read_all_raw()
         all_skus = set()
         for s_id, s_items in raw_data.items():
-            all_skus.update(s_items.keys())
+            if isinstance(s_items, dict):
+                all_skus.update(s_items.keys())
         if not all_skus:
             return
 
@@ -120,33 +121,39 @@ def _sync_live_ktw_stock_and_cost(force_refresh: bool = False):
         if not live_results:
             return
 
-        # Re-read latest raw_data before writing to avoid overwriting concurrent edits
-        raw_data = _read_all_raw()
-        needs_save = False
-        for s_id, s_items in raw_data.items():
-            for sku, item in s_items.items():
-                detail = live_results.get(sku)
-                if not detail:
+        # Re-read latest raw_data under lock before writing to avoid overwriting concurrent edits
+        with get_store_lock("listed_products.json"):
+            raw_data = _read_all_raw(raise_on_corrupt=True)
+            needs_save = False
+            for s_id, s_items in raw_data.items():
+                if not isinstance(s_items, dict):
                     continue
-                if not item.get("image_url") or item.get("brand") == "OTHER" or item.get("name") == sku:
-                    item["name"] = detail.get("name") or item.get("name") or sku
-                    item["brand"] = clean_brand_name(detail.get("manufacturer"), sku)
-                    imgs = extract_product_images(detail)
-                    item["image_url"] = imgs[0] if imgs else item.get("image_url", "")
-                    needs_save = True
-                live_stock = detail.get("stock", {}).get("stockLevel")
-                if live_stock is not None and item.get("stock") != live_stock:
-                    item["stock"] = live_stock
-                    needs_save = True
-                live_cost = detail.get("price", {}).get("value")
-                if live_cost and float(live_cost) > 0:
-                    current_cost = float(item.get("cost_price", 0.0) or 0.0)
-                    if float(live_cost) > current_cost or current_cost <= 0:
-                        item["cost_price"] = 100.0 if sku == "Z053-0073" else float(live_cost)
+                for sku, item in s_items.items():
+                    detail = live_results.get(sku)
+                    if not detail or not isinstance(item, dict):
+                        continue
+                    if not item.get("image_url") or item.get("brand") == "OTHER" or item.get("name") == sku:
+                        item["name"] = detail.get("name") or item.get("name") or sku
+                        item["brand"] = clean_brand_name(detail.get("manufacturer"), sku) or item.get("brand") or "OTHER"
+                        imgs = extract_product_images(detail)
+                        item["image_url"] = imgs[0] if imgs else item.get("image_url", "")
                         needs_save = True
+                    stock_obj = detail.get("stock") if isinstance(detail.get("stock"), dict) else {}
+                    live_stock = stock_obj.get("stockLevel")
+                    if live_stock is not None and item.get("stock") != live_stock:
+                        item["stock"] = live_stock
+                        needs_save = True
+                    price_obj = detail.get("price") if isinstance(detail.get("price"), dict) else {}
+                    live_cost = price_obj.get("value")
+                    if live_cost and float(live_cost) > 0:
+                        target_cost = 100.0 if sku.upper() == "Z053-0073" else float(live_cost)
+                        current_cost = float(item.get("cost_price", 0.0) or 0.0)
+                        if abs(target_cost - current_cost) > 0.01 or current_cost <= 0:
+                            item["cost_price"] = target_cost
+                            needs_save = True
 
-        if needs_save:
-            _write_all_raw(raw_data)
+            if needs_save:
+                _write_all_raw(raw_data)
     except Exception as e:
         print("Background KTW stock/cost sync error:", e)
     finally:
@@ -165,21 +172,34 @@ def get_all_listed(shop_id: str = "shop_1", refresh_stock: bool = True, force_sy
         raw_data = _read_all_raw()
         items = raw_data.get(shop_id, {})
         from app.title_service import get_all_custom_shopee_titles
-        from app.seo_service import build_shopee_seo_title
-        custom_titles_db = get_all_custom_shopee_titles()
+        from app.seo_service import build_recommended_seo_title_from_detail
+        from app.ktw_service import get_cached_product_detail
+
+        custom_titles_db = get_all_custom_shopee_titles(shop_id=shop_id)
+        custom_titles_low = {k.strip().lower(): v for k, v in custom_titles_db.items() if isinstance(v, dict)}
+
         for sku, item in items.items():
+            if not isinstance(item, dict):
+                continue
+            item["shop_id"] = item.get("shop_id") or shop_id
             if not item.get("ktw_url"):
                 item["ktw_url"] = f"https://shop.ktw.co.th/p/{sku}"
             raw_ktw = (item.get("ktw_name") or item.get("name") or sku).strip()
             item["ktw_name"] = raw_ktw
-            rec_seo = build_shopee_seo_title(
-                item.get("brand") or "",
-                raw_ktw,
+            det_cached = get_cached_product_detail(sku)
+            rec_seo = build_recommended_seo_title_from_detail(
                 sku,
-                is_variation_group=False
+                detail=det_cached,
+                brand=item.get("brand") or "",
+                raw_name=raw_ktw,
+                is_variation_group=False,
             )
+            # If we don't have KTW detail cached in RAM yet, preserve a richer previously-computed recommended title
+            if not det_cached and item.get("recommended_seo_title") and len(item["recommended_seo_title"]) > len(rec_seo):
+                rec_seo = item["recommended_seo_title"]
             item["recommended_seo_title"] = rec_seo
-            saved_t = (custom_titles_db.get(sku) or {}).get("title")
+            saved_entry = custom_titles_db.get(sku) or custom_titles_low.get(sku.strip().lower())
+            saved_t = (saved_entry or {}).get("title") if isinstance(saved_entry, dict) else None
             if saved_t and saved_t.strip() != raw_ktw and saved_t.strip() != rec_seo:
                 item["shopee_title"] = saved_t.strip()
                 item["has_custom_seo_title"] = True
@@ -193,40 +213,42 @@ def get_all_listed(shop_id: str = "shop_1", refresh_stock: bool = True, force_sy
         return {}
 
 def get_listed_product(sku: str, shop_id: str = "shop_1") -> Optional[dict]:
-    all_items = get_all_listed(shop_id=shop_id)
+    all_items = get_all_listed(shop_id=shop_id, refresh_stock=False)
     return all_items.get(sku)
 
 def update_listed_product_price(sku: str, price: float, shop_id: str = "shop_1") -> Optional[dict]:
-    raw_data = _read_all_raw()
-    items = raw_data.get(shop_id, {})
+    from app.storage_service import get_store_lock, load_json_store, save_json_store
     clean_sku = sku.strip()
-    if clean_sku in items:
-        items[clean_sku]["price"] = round(float(price), 2)
-        items[clean_sku]["updated_at"] = datetime.now().isoformat()
-        _write_all_raw(raw_data)
-        return items[clean_sku]
-    return None
+    new_price = round(float(price), 2)
+    updated_item = None
+    with get_store_lock("listed_products.json"):
+        raw_data = _read_all_raw(raise_on_corrupt=True)
+        items = raw_data.get(shop_id, {})
+        if clean_sku in items:
+            items[clean_sku]["price"] = new_price
+            items[clean_sku]["updated_at"] = datetime.now().isoformat()
+            _write_all_raw(raw_data)
+            updated_item = _enrich_listed_item(dict(items[clean_sku]))
 
-AUTHENTIC_MASTER_COSTS = {
-    "Z053-0073": 100.0,
-    "M011-M9513B": 1086.4,
-    "P271-PL411C": 1490.0,
-    "M316-0020": 85.0,
-    "P231-0070AE": 2500.0,
-    "M011-M5801B": 2240.7,
-    "I081-T0102EL4": 305.0,
-    "KT-J019-ARC200D+": 5650.0,
-    "M316-0030": 150.0,
-    "N241-NOVO200": 2490.0,
-    "M011-M8701B": 2725.7,
-    "P041-2300": 850.0,
-    "M011-M0910B": 843.9,
-    "M011-M0900B": 843.9,
-    "P171-WARRIOR90": 1350.0,
-    "P171-WARRIOR101N": 1775.0,
-    "P171-RANGER120": 2150.0,
-    "P171-COMMANDO135N": 2925.0
-}
+    # Single Source of Truth: also sync updated price into cart.json for this shop & SKU
+    if updated_item is not None:
+        try:
+            with get_store_lock("cart.json"):
+                cart_data = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+                shop_cart = cart_data.get(shop_id) if isinstance(cart_data, dict) else None
+                if isinstance(shop_cart, list):
+                    c_changed = False
+                    for it in shop_cart:
+                        if isinstance(it, dict) and (it.get("sku") or "").strip().lower() == clean_sku.lower():
+                            if float(it.get("price") or 0) != new_price:
+                                it["price"] = new_price
+                                c_changed = True
+                    if c_changed:
+                        save_json_store("cart.json", cart_data)
+        except Exception as e_cart:
+            print("Error syncing listed price to cart.json:", e_cart)
+    return updated_item
+
 
 def save_listed_product(
     sku: str, 
@@ -235,143 +257,178 @@ def save_listed_product(
     brand: str = "", 
     price: float = 0.0, 
     image_url: str = "", 
-    variation_name: str = "",
+    variation_name: Optional[str] = None,
     cost_price: Optional[float] = None,
     shop_id: str = "shop_1"
 ) -> dict:
-    from app.ktw_service import get_product_detail, clean_brand_name, extract_product_images
+    from app.ktw_service import get_product_detail, clean_brand_name, extract_product_images, DEALER_MASTER_COSTS
+    from app.storage_service import get_store_lock, load_json_store, save_json_store
+    from app.seo_service import build_recommended_seo_title_from_detail
     
     clean_sku = sku.strip()
-    clean_url = shopee_url.strip()
+    clean_url = (shopee_url or "").strip()
     if clean_url and not clean_url.startswith("http://") and not clean_url.startswith("https://"):
         clean_url = "https://" + clean_url
-        
-    raw_data = _read_all_raw()
-    if shop_id not in raw_data:
-        raw_data[shop_id] = {}
-    items = raw_data[shop_id]
-    existing = items.get(clean_sku, {})
 
     detail = None
     try:
         detail = get_product_detail(clean_sku)
     except Exception as e:
         print(f"Error fetching KTW detail for {clean_sku}:", e)
-        
-    if detail:
-        real_name = detail.get("name") or clean_sku
-        real_brand = clean_brand_name(detail.get("manufacturer"), clean_sku)
-        imgs = extract_product_images(detail)
-        real_img = imgs[0] if imgs else ""
-        ktw_price = detail.get("price", {}).get("value", 0.0) or 0.0
-        stock_val = detail.get("stock", {}).get("stockLevel", 0) or 0
-        
-        raw_ktw_name = real_name
-        brand = brand or existing.get("brand") or real_brand
-        is_unreliable_img = (
-            not image_url
-            or str(image_url).startswith("data:")
-            or "shopee" in str(image_url).lower()
-            or "susercontent" in str(image_url).lower()
-        )
-        if is_unreliable_img:
-            image_url = real_img or existing.get("image_url") or image_url
+
+    with get_store_lock("listed_products.json"):
+        raw_data = _read_all_raw(raise_on_corrupt=True)
+        if shop_id not in raw_data:
+            raw_data[shop_id] = {}
+        items = raw_data[shop_id]
+        existing = items.get(clean_sku, {})
+
+        if detail:
+            real_name = detail.get("name") or clean_sku
+            real_brand = clean_brand_name(detail.get("manufacturer"), clean_sku)
+            imgs = extract_product_images(detail)
+            real_img = imgs[0] if imgs else ""
+            price_obj = detail.get("price") if isinstance(detail.get("price"), dict) else {}
+            stock_obj = detail.get("stock") if isinstance(detail.get("stock"), dict) else {}
+            ktw_price = float(price_obj.get("value") or 0.0)
+            stock_val = int(stock_obj.get("stockLevel") or 0)
+            
+            raw_ktw_name = real_name
+            brand = brand or existing.get("brand") or real_brand
+            is_unreliable_img = (
+                not image_url
+                or str(image_url).startswith("data:")
+                or "shopee" in str(image_url).lower()
+                or "susercontent" in str(image_url).lower()
+            )
+            if is_unreliable_img:
+                image_url = real_img or existing.get("image_url") or image_url
+            else:
+                image_url = image_url or existing.get("image_url") or real_img
         else:
-            image_url = image_url or existing.get("image_url") or real_img
-    else:
-        raw_ktw_name = existing.get("ktw_name") or existing.get("name") or clean_sku
-        ktw_price = 0.0
-        stock_val = existing.get("stock", 0)
+            raw_ktw_name = existing.get("ktw_name") or existing.get("name") or clean_sku
+            ktw_price = 0.0
+            stock_val = existing.get("stock", 0)
 
-    # Determine accurate wholesale dealer cost (never overwrite with 0)
-    if cost_price is not None and float(cost_price) > 0:
-        cost_val = float(cost_price)
-    elif existing.get("cost_price") and float(existing.get("cost_price", 0)) > 0:
-        cost_val = float(existing.get("cost_price"))
-    elif clean_sku in AUTHENTIC_MASTER_COSTS:
-        cost_val = AUTHENTIC_MASTER_COSTS[clean_sku]
-    elif clean_sku == "Z053-0073":
-        cost_val = 100.0
-    elif ktw_price > 0:
-        cost_val = ktw_price
-    else:
-        cost_val = 0.0
+        # Determine accurate wholesale dealer cost (Single Source of Truth: DEALER_MASTER_COSTS + KTW live)
+        master_entry = DEALER_MASTER_COSTS.get(clean_sku.upper())
+        if cost_price is not None and float(cost_price) > 0:
+            cost_val = float(cost_price)
+        elif ktw_price > 0:
+            cost_val = 100.0 if clean_sku.upper() == "Z053-0073" else ktw_price
+        elif master_entry:
+            cost_val = float(master_entry["cost"])
+        elif existing.get("cost_price") and float(existing.get("cost_price", 0)) > 0:
+            cost_val = float(existing.get("cost_price"))
+        elif clean_sku.upper() == "Z053-0073":
+            cost_val = 100.0
+        else:
+            cost_val = 0.0
 
-    # Selling price logic: respect explicit price or existing price, never force auto recalculation
-    final_price = float(price or 0.0)
-    if final_price <= 0:
-        final_price = float(existing.get("price", 0.0))
-    if final_price <= 0:
-        final_price = calculate_shop_price(cost_val, shop_id)
+        # Selling price logic: respect explicit price or existing price, never force auto recalculation
+        final_price = float(price or 0.0)
+        if final_price <= 0:
+            final_price = float(existing.get("price", 0.0))
+        if final_price <= 0:
+            final_price = calculate_shop_price(cost_val, shop_id)
+            
+        now_str = datetime.now().isoformat()
+        rec_seo_title = build_recommended_seo_title_from_detail(
+            clean_sku, detail=detail, brand=brand or "", raw_name=raw_ktw_name, is_variation_group=False
+        )
+        submitted_title = (name or "").strip()
+
+        # If user submitted a customized SEO title (different from raw KTW name and different from recommended default)
+        is_custom_seo = bool(
+            submitted_title and
+            submitted_title != clean_sku and
+            submitted_title != raw_ktw_name.strip() and
+            submitted_title != rec_seo_title
+        )
+        active_shopee_title = submitted_title[:120] if is_custom_seo else rec_seo_title
+
+        # Allow explicitly clearing variation_name when empty string "" is passed (None preserves existing)
+        if variation_name is None:
+            resolved_var = (existing.get("variation_name") or "").strip()
+        else:
+            resolved_var = variation_name.strip()
         
-    now_str = datetime.now().isoformat()
-    from app.seo_service import build_shopee_seo_title
-    rec_seo_title = build_shopee_seo_title(brand or "OTHER", raw_ktw_name, clean_sku, is_variation_group=False)
-    submitted_title = (name or "").strip()
+        item_data = {
+            "sku": clean_sku,
+            "shopee_url": clean_url or existing.get("shopee_url", ""),
+            "variation_name": resolved_var,
+            "name": raw_ktw_name or clean_sku,
+            "ktw_name": raw_ktw_name or clean_sku,
+            "shopee_title": active_shopee_title,
+            "recommended_seo_title": rec_seo_title,
+            "has_custom_seo_title": is_custom_seo,
+            "brand": brand or "OTHER",
+            "price": final_price,
+            "image_url": image_url,
+            "cost_price": cost_val,
+            "stock": stock_val,
+            "ktw_url": f"https://shop.ktw.co.th/p/{clean_sku}",
+            "shop_id": shop_id,
+            "created_at": existing.get("created_at", now_str),
+            "updated_at": now_str
+        }
+        
+        items[clean_sku] = item_data
+        _write_all_raw(raw_data)
 
-    # If user submitted a customized SEO title (different from raw KTW name and different from recommended default)
-    is_custom_seo = bool(
-        submitted_title and
-        submitted_title != clean_sku and
-        submitted_title != raw_ktw_name.strip() and
-        submitted_title != rec_seo_title
-    )
-    active_shopee_title = submitted_title if is_custom_seo else rec_seo_title
-    
-    item_data = {
-        "sku": clean_sku,
-        "shopee_url": clean_url or existing.get("shopee_url", ""),
-        "variation_name": (variation_name or existing.get("variation_name", "")).strip(),
-        "name": raw_ktw_name or clean_sku,
-        "ktw_name": raw_ktw_name or clean_sku,
-        "shopee_title": active_shopee_title,
-        "recommended_seo_title": rec_seo_title,
-        "has_custom_seo_title": is_custom_seo,
-        "brand": brand or "OTHER",
-        "price": final_price,
-        "image_url": image_url,
-        "cost_price": cost_val,
-        "stock": stock_val,
-        "ktw_url": f"https://shop.ktw.co.th/p/{clean_sku}",
-        "shop_id": shop_id,
-        "created_at": existing.get("created_at", now_str),
-        "updated_at": now_str
-    }
-    
-    items[clean_sku] = item_data
-    _write_all_raw(raw_data)
+    # Sync updated price into cart.json for this shop
+    if final_price > 0:
+        try:
+            with get_store_lock("cart.json"):
+                cart_data = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+                shop_cart = cart_data.get(shop_id) if isinstance(cart_data, dict) else None
+                if isinstance(shop_cart, list):
+                    c_changed = False
+                    for it in shop_cart:
+                        if isinstance(it, dict) and (it.get("sku") or "").strip().lower() == clean_sku.lower():
+                            if float(it.get("price") or 0) != final_price:
+                                it["price"] = final_price
+                                c_changed = True
+                    if c_changed:
+                        save_json_store("cart.json", cart_data)
+        except Exception as e_cp:
+            print("Error syncing save_listed_product price to cart.json:", e_cp)
 
     # Permanently remember custom title in shopee_custom_titles.json ONLY if user customized it
     if is_custom_seo:
         try:
             from app.title_service import save_custom_shopee_title
-            save_custom_shopee_title(clean_sku, submitted_title, source="listed_save")
+            save_custom_shopee_title(clean_sku, submitted_title, source="listed_save", shop_id=shop_id)
         except Exception as e_t:
             print("Error saving custom title from listed_service:", e_t)
     elif submitted_title == rec_seo_title:
         try:
             from app.title_service import delete_custom_shopee_title
-            delete_custom_shopee_title(clean_sku)
-        except Exception:
-            pass
+            delete_custom_shopee_title(clean_sku, shop_id=shop_id)
+        except Exception as e_d:
+            print("Error resetting custom title from listed_service:", e_d)
     
-    return item_data
+    return _enrich_listed_item(item_data)
 
 def delete_listed_product(sku: str, shop_id: str = "shop_1") -> bool:
-    raw_data = _read_all_raw()
-    items = raw_data.get(shop_id, {})
-    if sku in items:
-        del items[sku]
-        _write_all_raw(raw_data)
-        return True
+    from app.storage_service import get_store_lock
+    with get_store_lock("listed_products.json"):
+        raw_data = _read_all_raw(raise_on_corrupt=True)
+        items = raw_data.get(shop_id, {})
+        if sku in items:
+            del items[sku]
+            _write_all_raw(raw_data)
+            return True
     return False
 
 def clear_listed_products(shop_id: str = "shop_1") -> int:
-    raw_data = _read_all_raw()
-    prev_count = len(raw_data.get(shop_id, {}))
-    raw_data[shop_id] = {}
-    _write_all_raw(raw_data)
-    return prev_count
+    from app.storage_service import get_store_lock
+    with get_store_lock("listed_products.json"):
+        raw_data = _read_all_raw(raise_on_corrupt=True)
+        prev_count = len(raw_data.get(shop_id, {}))
+        raw_data[shop_id] = {}
+        _write_all_raw(raw_data)
+        return prev_count
 
 def clone_product_to_shop(
     sku: str, 
@@ -401,8 +458,10 @@ def clone_product_to_shop(
 
     brand = src.get("brand") if src else (clean_brand_name(detail.get("manufacturer"), clean_sku) if detail else "OTHER")
     raw_name = src.get("name") if src else (detail.get("name") if detail else clean_sku)
-    cost = src.get("cost_price", 0.0) if src else (detail.get("price", {}).get("value", 0.0) if detail else 0.0)
-    stock = src.get("stock", 0) if src else (detail.get("stock", {}).get("stockLevel", 0) if detail else 0)
+    det_price = detail.get("price") if (detail and isinstance(detail.get("price"), dict)) else {}
+    det_stock = detail.get("stock") if (detail and isinstance(detail.get("stock"), dict)) else {}
+    cost = src.get("cost_price", 0.0) if src else float(det_price.get("value") or 0.0)
+    stock = src.get("stock", 0) if src else int(det_stock.get("stockLevel") or 0)
 
     # 1. Determine Price for Destination Shop
     if custom_price and float(custom_price) > 0:
@@ -417,7 +476,15 @@ def clone_product_to_shop(
     if custom_name and custom_name.strip():
         final_name = custom_name.strip()
     else:
-        final_name = generate_shop_title(clean_sku, raw_name, brand, to_shop_id)
+        from app.seo_service import extract_warranty_from_detail
+        final_name = generate_shop_title(
+            clean_sku,
+            raw_name,
+            brand,
+            to_shop_id,
+            warranty=extract_warranty_from_detail(detail) if detail else "",
+            description=(detail.get("description") or detail.get("summary") or "") if detail else "",
+        )
 
     # 3. Select Alternate Cover Image
     final_img = custom_image

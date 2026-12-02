@@ -552,8 +552,8 @@
                                                     <span class="font-medium text-slate-600 tabular-nums" x-text="'฿' + Number(item.cost_price).toLocaleString()"></span>
                                                     <span x-show="item.price && item.cost_price" 
                                                           class="font-medium ml-1 tabular-nums"
-                                                          :class="(item.price - item.cost_price) >= 0 ? 'text-emerald-600' : 'text-rose-600'"
-                                                          x-text="'(' + (item.price - item.cost_price >= 0 ? '+' : '') + (((item.price - item.cost_price) / item.cost_price) * 100).toFixed(0) + '%)'"></span>
+                                                          :class="getNetProfit(item) >= 0 ? 'text-emerald-600' : 'text-rose-600'"
+                                                          x-text="'(' + (getNetProfit(item) >= 0 ? '+' : '') + getNetProfitMargin(item) + '% สุทธิ)'"></span>
                                                 </div>
                                             </td>
                                             <td class="py-3 px-4" @click.stop>
@@ -589,20 +589,20 @@
                         <!-- Search Input -->
                         <div class="relative flex-1">
                             <i data-lucide="search" class="w-5 h-5 text-slate-400 absolute left-3.5 top-3"></i>
-                            <input type="text" x-model="searchQuery" @keyup.enter="search()"
+                            <input type="text" x-model="searchQuery" @keyup.enter="currentPage = 0; search()"
                                    placeholder="ค้นหารหัส SKU, ชื่อสินค้า, สว่าน, เทป, หินเจียร (กด Enter)..."
                                    class="w-full pl-11 pr-4 py-2.5 rounded-xl border border-slate-200 focus:border-orange-500 focus:ring-2 focus:ring-orange-200 text-sm outline-none transition-all">
                         </div>
 
                         <!-- In-stock toggle -->
                         <label class="flex items-center space-x-2 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer select-none text-xs text-slate-700 hover:bg-slate-100 transition-all">
-                            <input type="checkbox" x-model="inStockOnly" @change="search()" class="rounded text-orange-600 focus:ring-orange-500 w-4 h-4">
+                            <input type="checkbox" x-model="inStockOnly" @change="currentPage = 0; search()" class="rounded text-orange-600 focus:ring-orange-500 w-4 h-4">
                             <span class="font-medium">เฉพาะมีสต็อก</span>
                         </label>
 
                         <!-- Exclude Spares toggle -->
                         <label class="flex items-center space-x-2 px-3 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 cursor-pointer select-none text-xs text-emerald-800 hover:bg-emerald-100 transition-all">
-                            <input type="checkbox" x-model="excludeSpares" @change="search()" class="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4">
+                            <input type="checkbox" x-model="excludeSpares" @change="currentPage = 0; search()" class="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4">
                             <span class="font-bold">ซ่อนอะไหล่ (ลงเฉพาะตัวเครื่อง)</span>
                         </label>
 
@@ -627,7 +627,7 @@
                         </button>
 
                         <!-- Search Button -->
-                        <button @click="search()" 
+                        <button @click="currentPage = 0; search()" 
                                 :disabled="loading"
                                 class="px-6 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium rounded-xl transition-all flex items-center justify-center space-x-2">
                             <span x-show="!loading">ค้นหาสินค้า</span>
@@ -801,7 +801,6 @@
                                             <input type="number" 
                                                    :value="getProductPrice(p)" 
                                                    @change="handleCatalogPriceChange(p, $event.target.value)"
-                                                   @input="handleCatalogPriceChange(p, $event.target.value)"
                                                    :title="isProductListed(p.sku) ? 'แก้ไขราคานี้จะอัปเดตไปยังเมนูขายอยู่บน Shopee ทันที' : 'แก้ไขราคาขาย'"
                                                    class="w-20 px-1.5 py-0.5 text-right font-bold bg-white border rounded text-xs focus:ring-1 outline-none transition-colors"
                                                    :class="isProductListed(p.sku) ? 'text-emerald-700 border-emerald-300 focus:ring-emerald-500 bg-emerald-50/40' : 'text-orange-600 border-orange-200 focus:ring-orange-500'">
@@ -812,14 +811,14 @@
 
                             <!-- Shopee Verified Link Status Banner on Card -->
                             <div class="px-4 pb-3">
-                                <template x-if="p.is_listed || isProductListed(p.sku)">
+                                <template x-if="isProductListed(p.sku) || p.is_listed">
                                     <div class="flex items-center justify-between p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px]">
                                         <div class="flex items-center space-x-1 text-emerald-800 font-semibold truncate mr-1">
                                             <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i>
                                             <span class="truncate">ขายอยู่บน Shopee</span>
                                         </div>
                                         <div class="flex items-center space-x-1 shrink-0">
-                                            <a :href="p.shopee_url || getProductShopeeUrl(p.sku)" target="_blank" 
+                                            <a :href="getProductShopeeUrl(p.sku) || p.shopee_url" target="_blank" 
                                                class="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold transition-all flex items-center space-x-0.5 text-[10px]">
                                                 <span>ดูร้าน</span>
                                                 <i data-lucide="external-link" class="w-2.5 h-2.5"></i>
@@ -831,7 +830,7 @@
                                     </div>
                                 </template>
 
-                                <template x-if="!p.is_listed && !isProductListed(p.sku)">
+                                <template x-if="!isProductListed(p.sku) && !p.is_listed">
                                     <button @click="openAttachModal(p)" 
                                             class="w-full py-1.5 px-2 rounded-xl border border-dashed border-slate-300 hover:border-orange-500 hover:bg-orange-50/50 text-slate-500 hover:text-orange-600 text-[11px] font-medium transition-all flex items-center justify-center space-x-1">
                                         <i data-lucide="link" class="w-3 h-3"></i>
@@ -946,7 +945,7 @@
 
                         <!-- Numbered Pills -->
                         <div class="flex items-center space-x-1 overflow-x-auto py-1 max-w-full">
-                            <template x-for="p in visiblePages" :key="p">
+                            <template x-for="(p, pIdx) in visiblePages" :key="p === '...' ? ('dots_' + pIdx) : ('page_' + p)">
                                 <div>
                                     <template x-if="p === '...'">
                                         <span class="px-2 py-1 text-slate-400 font-mono text-xs select-none">...</span>
@@ -1176,7 +1175,7 @@
                                 class="px-3 py-1 rounded-xl font-bold transition-all cursor-pointer flex items-center space-x-1">
                             <span>📉 กำไรบาง (&lt;7% หรือ &lt;30฿)</span>
                             <span class="px-1.5 py-0.2 rounded-full text-[10px]" :class="listedAlertFilter === 'low_margin' ? 'bg-white/20 text-white' : 'bg-purple-200/80 text-purple-900'"
-                                  x-text="listedProducts.filter(i => getNetProfit(i) < 30 && parseFloat(getNetProfitMargin(i)) < 7).length"></span>
+                                  x-text="listedProducts.filter(i => getNetProfit(i) < 30 || parseFloat(getNetProfitMargin(i)) < 7).length"></span>
                         </button>
                         <span x-show="listedAlertFilter !== 'all'" @click="listedAlertFilter = 'all'" class="text-[11px] text-blue-600 hover:underline cursor-pointer font-semibold ml-1">ล้างตัวกรอง ✕</span>
                     </div>
@@ -1413,7 +1412,7 @@
                                                                     <div class="flex items-center justify-between">
                                                                         <span class="text-[10px] font-bold text-orange-800">✏️ แก้ไขชื่อสินค้า SEO บน Shopee (ต่อยอดจากไกด์แนะนำ):</span>
                                                                         <button type="button"
-                                                                                @click.stop="editingTitleValue = getRecommendedSeoTitle(row.item)"
+                                                                                @click.stop="applyRecommendedSeoForInlineEdit(row.item)"
                                                                                 title="รีเซ็ตกลับเป็นชื่อ SEO ที่ระบบแนะนำตั้งต้น"
                                                                                 class="px-2 py-0.5 rounded-md text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 cursor-pointer">
                                                                             ✨ ใช้ชื่อ SEO แนะนำตั้งต้น
@@ -1557,10 +1556,12 @@
                                             <td class="py-3 px-4 tabular-nums text-right">
                                                 <template x-if="row.type === 'group_master'">
                                                     <div class="inline-flex flex-col items-end">
-                                                        <span class="text-xs font-bold text-emerald-600"
-                                                              x-text="row.group.min_profit === row.group.max_profit ? '+฿' + row.group.min_profit.toLocaleString() : '+฿' + row.group.min_profit.toLocaleString() + ' - +฿' + row.group.max_profit.toLocaleString()"></span>
-                                                        <span class="text-[10px] font-semibold mt-0.5 px-1.5 py-0.2 rounded text-emerald-700 bg-emerald-50 border border-emerald-200/60"
-                                                              x-text="row.group.min_margin === row.group.max_margin ? '+' + row.group.min_margin + '%' : '+' + row.group.min_margin + '% - +' + row.group.max_margin + '%'"></span>
+                                                        <span class="text-xs font-bold"
+                                                              :class="row.group.min_profit < 0 ? 'text-rose-600' : 'text-emerald-600'"
+                                                              x-text="row.group.min_profit === row.group.max_profit ? ((row.group.min_profit >= 0 ? '+฿' : '-฿') + Math.abs(row.group.min_profit).toLocaleString()) : ((row.group.min_profit >= 0 ? '+฿' : '-฿') + Math.abs(row.group.min_profit).toLocaleString() + ' - ' + (row.group.max_profit >= 0 ? '+฿' : '-฿') + Math.abs(row.group.max_profit).toLocaleString())"></span>
+                                                        <span class="text-[10px] font-semibold mt-0.5 px-1.5 py-0.2 rounded border"
+                                                              :class="row.group.min_profit < 0 ? 'text-rose-700 bg-rose-50 border-rose-200/60' : 'text-emerald-700 bg-emerald-50 border-emerald-200/60'"
+                                                              x-text="row.group.min_margin === row.group.max_margin ? ((row.group.min_margin >= 0 ? '+' : '') + row.group.min_margin + '%') : ((row.group.min_margin >= 0 ? '+' : '') + row.group.min_margin + '% - ' + (row.group.max_margin >= 0 ? '+' : '') + row.group.max_margin + '%')"></span>
                                                     </div>
                                                 </template>
                                                 <template x-if="row.type !== 'group_master'">
@@ -1739,15 +1740,15 @@
                                 <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
                                     <span class="text-[11px] text-slate-500 block">ราคาทุน KTW:</span>
                                     <div class="text-base font-bold text-slate-800 mt-0.5 tabular-nums" x-text="'฿' + (activeDetailProduct?.price?.value || 0).toLocaleString()"></div>
-                                    <span class="text-[10px] text-orange-600 font-bold" x-text="'ราคาแนะนำ Shopee: ฿' + (activeDetailProduct?.price?.wasPrice ? Number(activeDetailProduct.price.wasPrice).toLocaleString() : Math.round((activeDetailProduct?.price?.value || 0) * 1.25).toLocaleString())"></span>
+                                    <span class="text-[10px] text-orange-600 font-bold" x-text="'ราคาแนะนำ Shopee: ฿' + Number(getProductPrice(activeDetailProduct) || 0).toLocaleString()"></span>
                                 </div>
                             </div>
 
                             <!-- Description / Specs Box -->
                             <div class="mt-4">
                                 <span class="text-xs font-bold text-slate-700 block mb-1">จุดเด่น & ข้อมูลจำเพาะจากคลัง:</span>
-                                <div class="text-xs text-slate-600 bg-slate-50 border border-slate-100 p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed"
-                                     x-html="activeDetailProduct?.description || 'ไม่มีรายละเอียดเพิ่มเติม'"></div>
+                                <div class="text-xs text-slate-600 bg-slate-50 border border-slate-100 p-3 rounded-xl max-h-48 overflow-y-auto leading-relaxed whitespace-pre-line"
+                                     x-text="stripHtml(activeDetailProduct?.description) || 'ไม่มีรายละเอียดเพิ่มเติม'"></div>
                             </div>
                         </div>
 
@@ -1858,7 +1859,7 @@
                             </span>
                             <div class="flex items-center space-x-2">
                                 <button type="button"
-                                        @click="attachForm.name = getRecommendedSeoTitle(attachForm)"
+                                        @click="applyRecommendedSeoForAttach()"
                                         class="px-2 py-0.5 rounded-md text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 cursor-pointer transition-colors">
                                     ✨ ใช้ชื่อ SEO แนะนำตั้งต้น
                                 </button>
@@ -2521,7 +2522,7 @@
 
                                 <!-- If has saved covers -->
                                 <div x-show="savedCoverImages && savedCoverImages.length > 0" class="flex items-center space-x-2.5 overflow-x-auto p-1 pb-1.5">
-                                    <template x-for="(cImg, cIdx) in savedCoverImages" :key="cIdx">
+                                    <template x-for="(cImg, cIdx) in savedCoverImages" :key="(typeof cImg === 'object' ? (cImg.cdn_url || cImg.url || cIdx) : cImg) + '_' + cIdx">
                                         <div class="relative shrink-0 pt-1 pr-1 flex flex-col items-center group">
                                             <button type="button"
                                                     @click="selectCustomCoverAsActive(cImg)"
@@ -2976,7 +2977,7 @@
 
                         <!-- Header Quick Action: สร้างไฟล์ Excel ยิง Shopee (Visible at top without scrolling) -->
                         <button type="button" x-show="selectedItems.length > 0"
-                                @click="exportToShopee()" :disabled="selectedItems.length === 0 || exporting"
+                                @click="exportToShopee()" :disabled="selectedItems.length === 0 || exporting || batchGeneratingAutoSpec || batchRefreshingSeo || clearingEditedCovers"
                                 class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 text-white text-xs font-extrabold shadow-sm flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
                                 title="สร้างไฟล์ Excel Shopee ทันที">
                             <span x-show="!exporting" class="flex items-center space-x-1">
@@ -3059,7 +3060,7 @@
                                                   :class="getCartTotalNetProfit() < 0 ? 'text-rose-300' : 'text-emerald-300'"
                                                   x-text="'(' + getCartTotalMarginPct() + '%)'"></span>
                                         </div>
-                                        <span class="text-[9px] text-slate-300/80 mt-0.5" x-text="'หัก Shopee ' + (parseFloat(shopeeFeePercent) || 28) + '% + ทุนแล้ว'"></span>
+                                        <span class="text-[9px] text-slate-300/80 mt-0.5" x-text="'หัก Shopee ' + getEffectiveShopeeFeePercent() + '% + ทุนแล้ว'"></span>
                                     </div>
                                 </div>
                             </div>
@@ -3186,20 +3187,29 @@
                             </div>
 
                             <!-- Success Download Box -->
-                            <div x-show="downloadUrl" class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
-                                <div class="flex items-center space-x-1.5 text-emerald-800 text-xs font-bold">
-                                    <i data-lucide="check-circle" class="w-4 h-4 text-emerald-600"></i>
-                                    <span>สร้างไฟล์สำเร็จ!</span>
+                            <div x-show="downloadUrl" class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+                                <div class="flex items-center justify-between">
+                                    <div class="flex items-center space-x-1.5 text-emerald-800 text-xs font-bold">
+                                        <i data-lucide="check-circle" class="w-4 h-4 text-emerald-600"></i>
+                                        <span>สร้างไฟล์สำเร็จ!</span>
+                                    </div>
+                                    <button type="button" @click="downloadExportedExcel()" :disabled="downloadingExport"
+                                            class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow-xs transition-all flex items-center space-x-1 cursor-pointer">
+                                        <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                                        <span x-text="downloadingExport ? 'กำลังโหลด...' : 'ดาวน์โหลด'"></span>
+                                    </button>
                                 </div>
-                                <button type="button" @click="downloadExportedExcel()"
-                                        class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-xs transition-all flex items-center space-x-1 cursor-pointer">
-                                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
-                                    <span>ดาวน์โหลด</span>
-                                </button>
+                                <template x-if="exportWarnings && exportWarnings.length > 0">
+                                    <div class="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[10.5px] text-amber-900 space-y-0.5 leading-snug">
+                                        <template x-for="(wMsg, wIdx) in exportWarnings" :key="wIdx">
+                                            <div x-text="'⚠️ ' + wMsg"></div>
+                                        </template>
+                                    </div>
+                                </template>
                             </div>
 
                             <!-- Primary Action Button (Docked & Instantly Visible) -->
-                            <button @click="exportToShopee()" :disabled="selectedItems.length === 0 || exporting"
+                            <button @click="exportToShopee()" :disabled="selectedItems.length === 0 || exporting || batchGeneratingAutoSpec || batchRefreshingSeo || clearingEditedCovers"
                                     class="w-full py-2.5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-orange-500/25 disabled:opacity-50 flex items-center justify-center space-x-2 transition-all cursor-pointer">
                                 <span x-show="!exporting" class="flex items-center space-x-1.5">
                                     <span>🚀</span>
@@ -3211,13 +3221,13 @@
 
                             <!-- Clear Actions -->
                             <div class="flex items-center justify-between pt-1 px-0.5 gap-2">
-                                <button type="button" @click="clearCartEditedCovers()" :disabled="selectedItems.length === 0 || exporting || clearingEditedCovers"
+                                <button type="button" @click="clearCartEditedCovers()" :disabled="selectedItems.length === 0 || exporting || batchGeneratingAutoSpec || clearingEditedCovers"
                                         title="ลบเฉพาะรูปปกที่แต่งแล้วของสินค้าทุกตัวในตะกร้า และกลับไปใช้รูปต้นฉบับ KTW (ไม่แตะสินค้า ชื่อ SEO ราคา หรือรูปมุมอื่น)"
                                         class="text-[11px] text-amber-700 hover:text-amber-800 hover:underline disabled:opacity-40 cursor-pointer inline-flex items-center space-x-1 font-semibold">
                                     <span x-show="!clearingEditedCovers">🧹 ล้างเฉพาะรูปปกที่แต่งแล้ว</span>
                                     <span x-show="clearingEditedCovers">⏳ กำลังล้างรูปปก...</span>
                                 </button>
-                                <button type="button" @click="clearQueue()" :disabled="selectedItems.length === 0 || exporting"
+                                <button type="button" @click="clearQueue()" :disabled="selectedItems.length === 0 || exporting || batchGeneratingAutoSpec || clearingEditedCovers || batchRefreshingSeo"
                                         class="text-[11px] text-rose-500 hover:text-rose-600 hover:underline disabled:opacity-40 cursor-pointer inline-flex items-center space-x-1">
                                     <span>🗑️ ล้างตะกร้าทั้งหมด</span>
                                 </button>
@@ -3285,7 +3295,7 @@
                                                     <span>📄</span>
                                                     <span>สินค้าเดี่ยว (สร้าง 1 รายการบน Shopee)</span>
                                                 </span>
-                                                <button @click="removeItemFromQueue(batch.item.sku)" class="text-slate-300 hover:text-rose-600 p-1 rounded-lg hover:bg-rose-50 transition-all cursor-pointer" title="ลบออกจากตะกร้า">
+                                                <button @click="removeItemFromQueue(batch.item.sku)" :disabled="exporting || batchGeneratingAutoSpec || clearingEditedCovers" class="text-slate-300 hover:text-rose-600 disabled:opacity-30 p-1 rounded-lg hover:bg-rose-50 transition-all cursor-pointer" title="ลบออกจากตะกร้า">
                                                     <i data-lucide="trash-2" class="w-4 h-4"></i>
                                                 </button>
                                             </div>
@@ -3328,6 +3338,7 @@
                                                             <input type="number" 
                                                                    x-model.number="batch.item.price" 
                                                                    @input="saveCartToStorage()" 
+                                                                   @change="handleCartPriceChange(batch.item)"
                                                                    step="1"
                                                                    min="0"
                                                                    class="w-22 sm:w-24 text-xs sm:text-sm font-bold text-orange-600 font-mono bg-transparent outline-none text-right"
@@ -3335,7 +3346,7 @@
                                                         </div>
                                                         <!-- Live Fee & Cost Breakdown Line -->
                                                         <div class="text-[10px] text-slate-500 font-mono tabular-nums text-right leading-tight">
-                                                            <span>หัก <span x-text="(parseFloat(shopeeFeePercent) || 28) + '%'"></span> รับ </span>
+                                                            <span>หัก <span x-text="getEffectiveShopeeFeePercent() + '%'"></span> รับ </span>
                                                             <span class="font-bold text-slate-700" x-text="'฿' + getCartItemNetAfterFee(batch.item).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})"></span>
                                                             <template x-if="(parseFloat(batch.item.cost_price) || 0) > 0">
                                                                 <span>
@@ -3348,8 +3359,8 @@
                                                         <!-- Net Profit Result Pill -->
                                                         <template x-if="(parseFloat(batch.item.cost_price) || 0) > 0">
                                                             <div class="text-[10.5px] font-extrabold px-2.5 py-0.5 rounded-lg border tabular-nums shadow-2xs"
-                                                                 :class="getCartItemNetProfit(batch.item) <= 0 ? 'bg-rose-50 text-rose-700 border-rose-300' : (getCartItemNetProfit(batch.item) < 30 && parseFloat(getCartItemMarginPct(batch.item)) < 7 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-emerald-50 text-emerald-700 border-emerald-300')"
-                                                                 :title="'ราคาขาย ฿' + Number(batch.item.price || 0).toLocaleString() + ' - ค่าธรรมเนียม ' + (parseFloat(shopeeFeePercent) || 28) + '% (฿' + getCartItemFeeAmount(batch.item).toLocaleString() + ') - ทุน KTW ฿' + Number(batch.item.cost_price).toLocaleString()">
+                                                                 :class="getCartItemNetProfit(batch.item) <= 0 ? 'bg-rose-50 text-rose-700 border-rose-300' : (getCartItemNetProfit(batch.item) < 30 || parseFloat(getCartItemMarginPct(batch.item)) < 7 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-emerald-50 text-emerald-700 border-emerald-300')"
+                                                                 :title="'ราคาขาย ฿' + Number(batch.item.price || 0).toLocaleString() + ' - ค่าธรรมเนียม ' + getEffectiveShopeeFeePercent() + '% (฿' + getCartItemFeeAmount(batch.item).toLocaleString() + ') - ทุน KTW ฿' + Number(batch.item.cost_price).toLocaleString()">
                                                                 <span x-text="getCartItemNetProfit(batch.item) < 0 ? '⚠️ ขาดทุน -฿' : (getCartItemNetProfit(batch.item) === 0 ? '⚖️ เท่าทุน ฿' : '✅ เหลือกำไร +฿')"></span><span x-text="Math.abs(getCartItemNetProfit(batch.item)).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' (' + (getCartItemNetProfit(batch.item) >= 0 ? '+' : '') + getCartItemMarginPct(batch.item) + '%)'"></span>
                                                             </div>
                                                         </template>
@@ -3545,6 +3556,7 @@
                                                                             <input type="number" 
                                                                                    x-model.number="sub.item.price" 
                                                                                    @input="saveCartToStorage()" 
+                                                                                   @change="handleCartPriceChange(sub.item)"
                                                                                    step="1"
                                                                                    min="0"
                                                                                    class="w-20 text-xs font-bold text-orange-600 font-mono bg-transparent outline-none text-right"
@@ -3558,7 +3570,7 @@
                                                                         </div>
                                                                         <template x-if="(parseFloat(sub.item.cost_price) || 0) > 0">
                                                                             <div class="text-[9.5px] font-extrabold px-2 py-0.5 rounded-md border tabular-nums"
-                                                                                 :class="getCartItemNetProfit(sub.item) <= 0 ? 'bg-rose-50 text-rose-700 border-rose-300' : (getCartItemNetProfit(sub.item) < 30 && parseFloat(getCartItemMarginPct(sub.item)) < 7 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-emerald-50 text-emerald-700 border-emerald-300')">
+                                                                                 :class="getCartItemNetProfit(sub.item) <= 0 ? 'bg-rose-50 text-rose-700 border-rose-300' : (getCartItemNetProfit(sub.item) < 30 || parseFloat(getCartItemMarginPct(sub.item)) < 7 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-emerald-50 text-emerald-700 border-emerald-300')">
                                                                                 <span x-text="getCartItemNetProfit(sub.item) < 0 ? ('⚠️ ขาดทุน -฿' + Math.abs(getCartItemNetProfit(sub.item)).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})) : ('✅ กำไร +฿' + getCartItemNetProfit(sub.item).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' (' + getCartItemMarginPct(sub.item) + '%)')"></span>
                                                                             </div>
                                                                         </template>
@@ -3568,7 +3580,7 @@
                                                                             </div>
                                                                         </template>
                                                                     </div>
-                                                                    <button @click="removeItemFromQueue(sub.item.sku)" class="text-slate-300 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 cursor-pointer" title="ลบรุ่นนี้ออกจากกลุ่ม">
+                                                                    <button @click="removeItemFromQueue(sub.item.sku)" :disabled="exporting || batchGeneratingAutoSpec || clearingEditedCovers" class="text-slate-300 hover:text-rose-600 disabled:opacity-30 p-1.5 rounded-lg hover:bg-rose-50 cursor-pointer" title="ลบรุ่นนี้ออกจากกลุ่ม">
                                                                         <i data-lucide="trash-2" class="w-4 h-4"></i>
                                                                     </button>
                                                                 </div>
@@ -3801,7 +3813,19 @@
                 generatingComparison: false,
                 exporting: false,
                 exportProgress: { current: 0, total: 0, percent: 0, sku: '' },
+                exportWarnings: [],
                 downloadUrl: null,
+                downloadingExport: false,
+                deletingListed: false,
+                fetchingAttachSku: false,
+                _shopSwitchSeq: 0,
+                _coverModalOpenSeq: 0,
+                _detailModalSeq: 0,
+                _titleSaveTimers: {},
+                _coverCustomSaveTimers: {},
+                _pendingCartPayload: null,
+                _exportPollTimer: null,
+                _lastAutoDownloadedTaskId: null,
                 savedCoverImages: [],
                 activeCustomCoverUrl: null,
 
@@ -3887,6 +3911,78 @@
                 loadingDetail: false,
                 selectedDetailImageIndex: 0,
 
+                stripHtml(raw) {
+                    if (!raw) return '';
+                    try {
+                        const s = String(raw)
+                            .replace(/<br\s*\/?>/gi, '\n')
+                            .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n');
+                        const doc = new DOMParser().parseFromString(s, 'text/html');
+                        return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+                    } catch (e) {
+                        return String(raw).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+                    }
+                },
+
+                normalizeShopeeUrl(url) {
+                    if (!url) return '';
+                    return String(url).trim().toLowerCase().replace(/\/+$/, '');
+                },
+
+                getEffectiveShopeeFeePercent() {
+                    const v = parseFloat(this.shopeeFeePercent);
+                    if (isNaN(v)) return 28;
+                    return Math.max(0, Math.min(90, v));
+                },
+
+                syncShopPricingParams() {
+                    const shop = this.currentShop || (this.shops && this.shops[this.activeShopId]);
+                    if (!shop) return;
+                    if (typeof shop.fee_rate === 'number' && !isNaN(shop.fee_rate)) {
+                        this.shopeeFeePercent = Math.round(shop.fee_rate * 1000) / 10;
+                    }
+                    if (typeof shop.profit_margin === 'number' && !isNaN(shop.profit_margin)) {
+                        this.targetMarginPercent = Math.round(shop.profit_margin * 1000) / 10;
+                    }
+                    if (typeof shop.min_profit === 'number' && !isNaN(shop.min_profit)) {
+                        this.minProfit = shop.min_profit;
+                    }
+                    this.shopName = shop.brand_display || shop.name || (this.activeShopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL');
+                },
+
+                async safeReadJson(res) {
+                    if (!res) return null;
+                    try {
+                        const text = await res.text();
+                        if (!text) return null;
+                        return JSON.parse(text);
+                    } catch (e) {
+                        return null;
+                    }
+                },
+
+                async bootstrapAuthenticatedApp() {
+                    await this.fetchShops();
+                    this.syncShopPricingParams();
+                    this.fetchDashboardStats();
+                    this.search();
+                    const authHdrs = this.getHeaders();
+                    await Promise.all([
+                        this.fetchCartForShop(this.activeShopId || 'shop_1'),
+                        this.fetchListed(),
+                        fetch('/api/image-orders', { headers: authHdrs }).then(r => r.ok ? r.json() : null).then(data => {
+                            if (data && data.orders) {
+                                localStorage.setItem('megatool_image_orders', JSON.stringify(data.orders));
+                            }
+                        }).catch(() => {}),
+                        fetch('/api/cover-customizations', { headers: authHdrs }).then(r => r.ok ? r.json() : null).then(data => {
+                            if (data && data.customizations) {
+                                localStorage.setItem('megatool_cover_customizations', JSON.stringify(data.customizations));
+                            }
+                        }).catch(() => {})
+                    ]);
+                },
+
                 async init() {
                     // Clean up known deleted collages for WARRIOR90 on client side
                     const staleDeleted = ['nk4sYRS.jpg', 'nk6R6an.jpg', 'collage_P171-WARRIOR90_f0e716ef.jpg'];
@@ -3898,24 +3994,7 @@
                     this.authToken = localStorage.getItem('megatool_token') || sessionStorage.getItem('megatool_token');
                     await this.checkAuth();
                     if (this.currentUser) {
-                        await this.fetchShops();
-                        this.shopName = (this.currentShop && this.currentShop.brand_display) || (this.activeShopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL');
-                        this.fetchDashboardStats();
-                        this.search();
-                        await Promise.all([
-                            this.fetchCartForShop(this.activeShopId || 'shop_1'),
-                            this.fetchListed(),
-                            fetch('/api/image-orders').then(r => r.ok ? r.json() : null).then(data => {
-                                if (data && data.orders) {
-                                    localStorage.setItem('megatool_image_orders', JSON.stringify(data.orders));
-                                }
-                            }).catch(() => {}),
-                            fetch('/api/cover-customizations').then(r => r.ok ? r.json() : null).then(data => {
-                                if (data && data.customizations) {
-                                    localStorage.setItem('megatool_cover_customizations', JSON.stringify(data.customizations));
-                                }
-                            }).catch(() => {})
-                        ]);
+                        await this.bootstrapAuthenticatedApp();
                     }
                     this.$nextTick(() => lucide.createIcons());
                 },
@@ -3924,7 +4003,15 @@
                 _cartSaveInFlight: false,
                 _cartSavePending: false,
 
-                async _flushCartToServer() {
+                async _flushCartToServer(explicitPayload = null) {
+                    if (explicitPayload) {
+                        this._pendingCartPayload = explicitPayload;
+                    } else if (!this._pendingCartPayload) {
+                        this._pendingCartPayload = {
+                            shopId: this.activeShopId || 'shop_1',
+                            snapshot: JSON.parse(JSON.stringify(this.selectedItems || []))
+                        };
+                    }
                     if (this._cartSaveInFlight) {
                         this._cartSavePending = true;
                         return;
@@ -3933,14 +4020,17 @@
                     try {
                         do {
                             this._cartSavePending = false;
-                            const shopId = this.activeShopId || 'shop_1';
-                            const snapshot = JSON.parse(JSON.stringify(this.selectedItems || []));
+                            const payload = this._pendingCartPayload || {
+                                shopId: this.activeShopId || 'shop_1',
+                                snapshot: JSON.parse(JSON.stringify(this.selectedItems || []))
+                            };
+                            this._pendingCartPayload = null;
                             await fetch('/api/cart', {
                                 method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ shop_id: shopId, items: snapshot })
+                                headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                                body: JSON.stringify({ shop_id: payload.shopId, items: payload.snapshot })
                             }).catch(() => {});
-                        } while (this._cartSavePending);
+                        } while (this._cartSavePending || this._pendingCartPayload);
                     } finally {
                         this._cartSaveInFlight = false;
                     }
@@ -3949,8 +4039,10 @@
                 async saveCartToStorage(immediate = false) {
                     try {
                         const shopId = this.activeShopId || 'shop_1';
-                        localStorage.setItem('megatool_selected_items', JSON.stringify(this.selectedItems || []));
-                        localStorage.setItem(`cart_${shopId}`, JSON.stringify(this.selectedItems || []));
+                        const snapshot = JSON.parse(JSON.stringify(this.selectedItems || []));
+                        localStorage.setItem('megatool_selected_items', JSON.stringify(snapshot));
+                        localStorage.setItem(`cart_${shopId}`, JSON.stringify(snapshot));
+                        this._pendingCartPayload = { shopId, snapshot };
                         if (this._cartSaveTimer) {
                             clearTimeout(this._cartSaveTimer);
                             this._cartSaveTimer = null;
@@ -3968,9 +4060,10 @@
 
                 async fetchCartForShop(shopId) {
                     const targetShop = shopId || this.activeShopId || 'shop_1';
+                    const seq = this._shopSwitchSeq;
                     this.loadingCart = true;
                     try {
-                        fetch('/api/saved-covers')
+                        fetch('/api/saved-covers', { headers: this.getHeaders() })
                             .then(r => r.ok ? r.json() : null)
                             .then(scData => {
                                 if (scData && scData.saved_covers && typeof scData.saved_covers === 'object') {
@@ -3986,9 +4079,10 @@
                             })
                             .catch(() => {});
 
-                        const res = await fetch(`/api/cart?shop_id=${encodeURIComponent(targetShop)}`);
-                        const data = await res.json();
-                        if (data && data.success && Array.isArray(data.items)) {
+                        const res = await fetch(`/api/cart?shop_id=${encodeURIComponent(targetShop)}`, { headers: this.getHeaders() });
+                        if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== targetShop) return;
+                        const data = await this.safeReadJson(res);
+                        if (res.ok && data && data.success && Array.isArray(data.items)) {
                             this.selectedItems = data.items;
                             this.cartLoadedForShop = targetShop;
                             this.normalizeCartItems();
@@ -4001,7 +4095,9 @@
                     } catch (e) {
                         console.error('Error fetching cart for shop:', e);
                     } finally {
-                        this.loadingCart = false;
+                        if (seq === this._shopSwitchSeq) {
+                            this.loadingCart = false;
+                        }
                     }
                 },
 
@@ -4023,12 +4119,15 @@
 
                 // Fetch the full image set (all angles) from KTW for cart items without overwriting custom covers
                 async backfillCartImages() {
+                    const seq = this._shopSwitchSeq;
+                    const targetShop = this.activeShopId || 'shop_1';
                     let changed = false;
                     const countUniqueFns = (arr) => {
                         if (!Array.isArray(arr)) return 0;
                         return new Set(arr.filter(Boolean).map(u => String(u).split('?')[0].split('/').pop().toLowerCase())).size;
                     };
-                    for (const item of (this.selectedItems || [])) {
+                    for (const item of [...(this.selectedItems || [])]) {
+                        if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== targetShop) return;
                         if (item._imgs_filled) continue;
                         const allFns = countUniqueFns(item.all_images);
                         const selFns = countUniqueFns(item.selected_images);
@@ -4042,12 +4141,13 @@
                         }
                         try {
                             const res = await fetch(`/api/product-images/${encodeURIComponent(item.sku)}`, { headers: this.getHeaders() });
+                            if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== targetShop) return;
                             if (!res.ok) continue;
                             const data = await res.json();
                             const imgs = (data.images || []).filter(u => !this.isCollageDeleted(u));
                             if (imgs.length > 0) {
                                 const cover = item.cdn_url || item.selected_image || item.image;
-                                const isCustomCover = cover && (cover.includes('iili.io') || cover.includes('/static/covers/') || cover.includes('_preview'));
+                                const isCustomCover = cover && (cover.includes('iili.io') || cover.includes('uguu.se') || cover.includes('/static/covers/') || cover.includes('_preview'));
                                 item.all_images = imgs;
                                 if (isCustomCover) {
                                     item.selected_image = cover;
@@ -4065,7 +4165,9 @@
                             console.error('backfillCartImages error', item.sku, e);
                         }
                     }
-                    if (changed) this.saveCartToStorage();
+                    if (changed && seq === this._shopSwitchSeq && (this.activeShopId || 'shop_1') === targetShop) {
+                        this.saveCartToStorage();
+                    }
                 },
 
                 loadCartFromStorage() {
@@ -4143,8 +4245,8 @@
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify(this.loginForm)
                         });
-                        const data = await res.json();
-                        if (res.ok && data.success) {
+                        const data = await this.safeReadJson(res);
+                        if (res.ok && data && data.success) {
                             this.currentUser = data.user;
                             this.authToken = data.token;
                             if (this.loginForm.remember_me) {
@@ -4154,11 +4256,9 @@
                                 sessionStorage.setItem('megatool_token', data.token);
                                 localStorage.removeItem('megatool_token');
                             }
-                            this.fetchListed();
-                            this.fetchDashboardStats();
-                            this.search();
+                            await this.bootstrapAuthenticatedApp();
                         } else {
-                            this.loginError = data.detail || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
+                            this.loginError = (data && data.detail) || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
                         }
                     } catch (e) {
                         this.loginError = 'เกิดข้อผิดพลาดในการเชื่อมต่อ: ' + e;
@@ -4168,14 +4268,32 @@
                 },
 
                 async logout() {
+                    if (this._exportPollTimer) { clearTimeout(this._exportPollTimer); this._exportPollTimer = null; }
+                    if (this._cartSaveTimer) { clearTimeout(this._cartSaveTimer); this._cartSaveTimer = null; }
+                    for (const t of Object.values(this._titleSaveTimers || {})) clearTimeout(t);
+                    for (const t of Object.values(this._coverCustomSaveTimers || {})) clearTimeout(t);
+                    this._titleSaveTimers = {};
+                    this._coverCustomSaveTimers = {};
+                    this._pendingCartPayload = null;
+                    this._shopSwitchSeq++;
                     try {
-                        await fetch('/api/logout', { method: 'POST' });
+                        await fetch('/api/logout', { method: 'POST', headers: this.getHeaders() });
                     } catch (e) {}
                     localStorage.removeItem('megatool_token');
                     sessionStorage.removeItem('megatool_token');
                     this.authToken = null;
                     this.currentUser = null;
                     this.products = [];
+                    this.listedProducts = [];
+                    this.selectedItems = [];
+                    this.dashboardStats = null;
+                    this.exporting = false;
+                    this.downloadUrl = null;
+                    this.exportWarnings = [];
+                    this.showQueueModal = false;
+                    this.showPreviewModal = false;
+                    this.showAttachModal = false;
+                    this.showDetailModal = false;
                     this.$nextTick(() => lucide.createIcons());
                 },
 
@@ -4238,18 +4356,21 @@
                             this.saveCartToStorage();
                         }
 
+                        const shopId = this.activeShopId || 'shop_1';
                         if (isCustom) {
-                            await fetch('/api/shopee/save-custom-title', {
+                            const r = await fetch('/api/shopee/save-custom-title', {
                                 method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ sku: item.sku, title: finalTitle, source: 'inline_listed_edit' })
+                                headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                                body: JSON.stringify({ sku: item.sku, title: finalTitle, source: 'inline_listed_edit', shop_id: shopId })
                             });
+                            if (!r.ok) throw new Error('HTTP ' + r.status);
                         } else {
-                            await fetch('/api/shopee/reset-custom-title', {
+                            const r = await fetch('/api/shopee/reset-custom-title', {
                                 method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ sku: item.sku })
+                                headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                                body: JSON.stringify({ sku: item.sku, shop_id: shopId })
                             });
+                            if (!r.ok) throw new Error('HTTP ' + r.status);
                         }
 
                         // Also update localbackup for listed_products
@@ -4354,14 +4475,15 @@
                             body: JSON.stringify(payload)
                         });
 
-                        const data = await res.json();
-                        if (res.ok && data.success) {
+                        const data = await this.safeReadJson(res);
+                        if (res.ok && data && data.success) {
                             await this.fetchShops();
                             this.currentShop = this.shops[this.activeShopId];
+                            this.syncShopPricingParams();
                             this.showShopModal = false;
                             alert(`✅ บันทึกข้อมูลร้าน "${payload.name}" เรียบร้อยแล้ว`);
                         } else {
-                            alert('❌ บันทึกไม่สำเร็จ: ' + (data.detail || 'เกิดข้อผิดพลาด'));
+                            alert('❌ บันทึกไม่สำเร็จ: ' + ((data && data.detail) || `HTTP ${res.status}`));
                         }
                     } catch (e) {
                         alert('❌ เกิดข้อผิดพลาดในการเชื่อมต่อ: ' + e.message);
@@ -4373,7 +4495,7 @@
 
                 async fetchShops() {
                     try {
-                        const res = await fetch('/api/shops');
+                        const res = await fetch('/api/shops', { headers: this.getHeaders() });
                         if (res.ok) {
                             const data = await res.json();
                             this.shops = data.shops || {};
@@ -4381,6 +4503,7 @@
                                 this.activeShopId = Object.keys(this.shops)[0] || 'shop_1';
                             }
                             this.currentShop = this.shops[this.activeShopId];
+                            this.syncShopPricingParams();
                         }
                     } catch (e) {
                         console.error('Error fetching shops:', e);
@@ -4388,15 +4511,36 @@
                 },
 
                 async switchShop(shopId) {
-                    if (!this.shops[shopId]) return;
+                    if (!this.shops[shopId] || shopId === this.activeShopId) return;
+                    // Flush any unsaved cart edits for the PREVIOUS shop before changing activeShopId!
+                    if (this._cartSaveTimer) {
+                        clearTimeout(this._cartSaveTimer);
+                        this._cartSaveTimer = null;
+                    }
+                    if (this._pendingCartPayload) {
+                        await this._flushCartToServer();
+                    }
+                    // Cancel any in-flight export poll tied to the old shop
+                    if (this._exportPollTimer) {
+                        clearTimeout(this._exportPollTimer);
+                        this._exportPollTimer = null;
+                    }
+                    this.exporting = false;
+                    this.downloadUrl = null;
+                    this.exportWarnings = [];
+                    this._shopSwitchSeq++;
+
                     this.activeShopId = shopId;
                     this.currentShop = this.shops[shopId];
-                    this.shopName = (this.currentShop && this.currentShop.brand_display) || (shopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL');
+                    this.syncShopPricingParams();
                     localStorage.setItem('megatool_active_shop_id', shopId);
                     this.selectedListedSkus = [];
-                    await this.fetchListed();
-                    await this.fetchDashboardStats();
-                    await this.fetchCartForShop(shopId);
+                    await Promise.all([
+                        this.fetchListed(),
+                        this.fetchDashboardStats(),
+                        this.fetchCartForShop(shopId)
+                    ]);
+                    this.search();
                     this.$nextTick(() => lucide.createIcons());
                 },
 
@@ -4409,7 +4553,8 @@
                         return;
                     }
                     this.cloneForm.from_shop_id = this.activeShopId;
-                    this.cloneForm.to_shop_id = this.activeShopId === 'shop_1' ? 'shop_2' : 'shop_1';
+                    const otherShop = Object.keys(this.shops || {}).find(id => id !== this.activeShopId);
+                    this.cloneForm.to_shop_id = otherShop || (this.activeShopId === 'shop_1' ? 'shop_2' : 'shop_1');
                     this.cloneForm.price_mode = 'auto';
                     this.showCloneModal = true;
                     this.$nextTick(() => lucide.createIcons());
@@ -4428,41 +4573,65 @@
                     }
                 },
 
-                addSingleListedToQueue(item) {
-                    const existingIndex = this.selectedItems.findIndex(i => i.sku === item.sku);
+                _buildCartItemFromListed(item, existing = null) {
                     const allImgs = (item.all_images && item.all_images.length > 0)
                         ? [...item.all_images]
-                        : (item.image_url ? [item.image_url] : (item.image ? [item.image] : []));
-                    const queueItem = {
+                        : (existing && existing.all_images && existing.all_images.length > 0
+                            ? [...existing.all_images]
+                            : (item.image_url ? [item.image_url] : (item.image ? [item.image] : [])));
+                    const base = {
                         sku: item.sku,
                         name: item.ktw_name || item.name,
                         ktw_name: item.ktw_name || item.name,
                         recommended_seo_title: this.getRecommendedSeoTitle(item),
                         shopee_title: this.resolveShopeeSeoTitle(item, item.shopee_title),
-                        custom_model: item.custom_model || '',
-                        price: parseFloat(item.price) || 0,
+                        has_custom_seo_title: Boolean(item.has_custom_seo_title),
+                        custom_model: item.custom_model || (existing && existing.custom_model) || '',
+                        cost_price: parseFloat(item.cost_price) || (existing && parseFloat(existing.cost_price)) || 0,
+                        price: parseFloat(item.price) || (existing && parseFloat(existing.price)) || 0,
                         brand: item.brand,
-                        image: allImgs[0] || item.image_url || item.image,
-                        selected_image: allImgs[0] || item.image_url || item.image,
+                        image: (existing && (existing.cdn_url || existing.selected_image)) || allImgs[0] || item.image_url || item.image,
+                        selected_image: (existing && (existing.cdn_url || existing.selected_image)) || allImgs[0] || item.image_url || item.image,
+                        cdn_url: (existing && existing.cdn_url) || null,
                         all_images: allImgs,
-                        selected_images: [...allImgs],
-                        excluded_indices: [],
-                        use_template: true,
-                        template_type: item.template_type || 'auto_spec',
-                        variation_name: item.variation_name || this.autoCleanOptionName(item.ktw_name || item.name, item.sku, item.brand),
+                        selected_images: (existing && Array.isArray(existing.selected_images) && existing.selected_images.length > 0)
+                            ? [...existing.selected_images]
+                            : [...allImgs],
+                        excluded_indices: (existing && Array.isArray(existing.excluded_indices)) ? [...existing.excluded_indices] : [],
+                        unframed_images: (existing && Array.isArray(existing.unframed_images)) ? [...existing.unframed_images] : [],
+                        use_template: existing ? (existing.use_template !== false) : true,
+                        template_type: (existing && existing.template_type) || item.template_type || 'auto_spec',
+                        variation_name: item.variation_name || (existing && existing.variation_name) || this.autoCleanOptionName(item.ktw_name || item.name, item.sku, item.brand),
                         shopee_url: item.shopee_url || '',
                         group_id: item.group_id || '',
                         group_parent_title: item.group_parent_title || '',
                         stock: item.stock || 0
                     };
+                    if (existing) {
+                        if (existing.custom_category) base.custom_category = existing.custom_category;
+                        if (existing.custom_hero_pills) base.custom_hero_pills = [...existing.custom_hero_pills];
+                        if (existing.custom_spec_cards) base.custom_spec_cards = JSON.parse(JSON.stringify(existing.custom_spec_cards));
+                        if (existing.custom_trust_s1) base.custom_trust_s1 = existing.custom_trust_s1;
+                        if (existing.custom_trust_s2) base.custom_trust_s2 = existing.custom_trust_s2;
+                        if (existing.custom_image_order) base.custom_image_order = [...existing.custom_image_order];
+                    }
+                    return base;
+                },
+
+                addSingleListedToQueue(item, openModal = true) {
+                    const existingIndex = this.selectedItems.findIndex(i => i.sku === item.sku);
+                    const existing = existingIndex >= 0 ? this.selectedItems[existingIndex] : null;
+                    const queueItem = this._buildCartItemFromListed(item, existing);
                     if (existingIndex >= 0) {
                         this.selectedItems[existingIndex] = queueItem;
                     } else {
                         this.selectedItems.push(queueItem);
                     }
-                    this.exportMode = 'smart_mixed';
-                    this.saveCartToStorage();
-                    this.openQueueModal();
+                    if (openModal) {
+                        this.exportMode = 'smart_mixed';
+                        this.saveCartToStorage();
+                        this.openQueueModal();
+                    }
                 },
 
                 addListedToQueue(selectedOnly = true) {
@@ -4479,33 +4648,12 @@
                         return;
                     }
 
-                    this.selectedItems = targetItems.map(item => {
-                        const allImgs = (item.all_images && item.all_images.length > 0)
-                            ? [...item.all_images]
-                            : (item.image_url ? [item.image_url] : (item.image ? [item.image] : []));
-                        return {
-                            sku: item.sku,
-                            name: item.ktw_name || item.name,
-                            ktw_name: item.ktw_name || item.name,
-                            recommended_seo_title: this.getRecommendedSeoTitle(item),
-                            shopee_title: this.resolveShopeeSeoTitle(item, item.shopee_title),
-                            custom_model: item.custom_model || '',
-                            price: parseFloat(item.price) || 0,
-                            brand: item.brand,
-                            image: allImgs[0] || item.image_url || item.image,
-                            selected_image: allImgs[0] || item.image_url || item.image,
-                            all_images: allImgs,
-                            selected_images: [...allImgs],
-                            excluded_indices: [],
-                            use_template: true,
-                            template_type: item.template_type || 'auto_spec',
-                            variation_name: item.variation_name || this.autoCleanOptionName(item.ktw_name || item.name, item.sku, item.brand),
-                            shopee_url: item.shopee_url || '',
-                            group_id: item.group_id || '',
-                            group_parent_title: item.group_parent_title || '',
-                            stock: item.stock || 0
-                        };
-                    });
+                    const existingMap = new Map((this.selectedItems || []).map(i => [i.sku, i]));
+                    for (const item of targetItems) {
+                        const built = this._buildCartItemFromListed(item, existingMap.get(item.sku) || null);
+                        existingMap.set(item.sku, built);
+                    }
+                    this.selectedItems = Array.from(existingMap.values());
 
                     if (this.selectedItems.length > 1) {
                         this.exportMode = 'smart_mixed';
@@ -4553,6 +4701,8 @@
                 },
 
                 async fetchListed() {
+                    const seq = this._shopSwitchSeq;
+                    const shopId = this.activeShopId || 'shop_1';
                     try {
                         // One-time cache migration: clear stale localStorage listed backups so server / Chrome Extension is single source of truth
                         const SYNC_VERSION = 'v6_clean_server_source_20261128';
@@ -4562,7 +4712,9 @@
                             localStorage.setItem('megatool_sync_version', SYNC_VERSION);
                         }
                         await this.syncCustomTitlesWithCloud();
-                        const res = await fetch(`/api/listed?shop_id=${this.activeShopId || 'shop_1'}`, { headers: this.getHeaders() });
+                        if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) return;
+                        const res = await fetch(`/api/listed?shop_id=${encodeURIComponent(shopId)}`, { headers: this.getHeaders() });
+                        if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) return;
                         if (res.ok) {
                             const data = await res.json();
                             this.listedProducts = data.items || [];
@@ -4572,7 +4724,7 @@
                             for (const item of this.listedProducts) {
                                 updatedBackup[item.sku] = { ...item };
                             }
-                            localStorage.setItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`, JSON.stringify(updatedBackup));
+                            localStorage.setItem(`megatool_listed_products_backup_${shopId}`, JSON.stringify(updatedBackup));
                         }
                     } catch (e) {
                         console.error('Error fetching listed products:', e);
@@ -4602,6 +4754,7 @@
                     }
 
                     // 1. Optimistic instant update in UI
+                    const prevPrice = item.price;
                     const nowIso = new Date().toISOString();
                     item.price = newPrice;
                     item.updated_at = nowIso;
@@ -4613,15 +4766,8 @@
                         this.saveCartToStorage();
                     }
 
-                    // 2. Save to LocalStorage immediately
-                    let localBackup = {};
-                    try {
-                        localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`) || '{}');
-                    } catch (e) {}
-                    localBackup[item.sku] = { ...item, price: newPrice, updated_at: nowIso };
-                    localStorage.setItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`, JSON.stringify(localBackup));
-
-                    // 3. Persist to server
+                    const shopId = this.activeShopId || 'shop_1';
+                    // 2. Persist to server
                     try {
                         const res = await fetch('/api/listed/price', {
                             method: 'POST',
@@ -4629,22 +4775,35 @@
                                 'Content-Type': 'application/json',
                                 ...this.getHeaders()
                             },
-                            body: JSON.stringify({ sku: item.sku, price: newPrice, shop_id: this.activeShopId || 'shop_1' })
+                            body: JSON.stringify({ sku: item.sku, price: newPrice, shop_id: shopId })
                         });
                         if (res.ok) {
+                            try {
+                                const localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${shopId}`) || '{}');
+                                localBackup[item.sku] = { ...item, price: newPrice, updated_at: nowIso };
+                                localStorage.setItem(`megatool_listed_products_backup_${shopId}`, JSON.stringify(localBackup));
+                            } catch (e) {}
                             await this.fetchDashboardStats();
                         } else {
-                            console.error('Failed to persist price on server');
+                            item.price = prevPrice;
+                            if (cartItem) { cartItem.price = prevPrice; this.saveCartToStorage(); }
+                            alert('❌ บันทึกราคาไม่สำเร็จ (HTTP ' + res.status + ') กรุณาลองใหม่อีกครั้ง');
                         }
                     } catch (err) {
+                        item.price = prevPrice;
+                        if (cartItem) { cartItem.price = prevPrice; this.saveCartToStorage(); }
                         console.error('Network error saving price:', err);
+                        alert('❌ เชื่อมต่อเซิร์ฟเวอร์ขัดข้อง ไม่สามารถบันทึกราคาได้');
                     }
                     this.$nextTick(() => lucide.createIcons());
                 },
 
                 async fetchDashboardStats() {
+                    const seq = this._shopSwitchSeq;
+                    const shopId = this.activeShopId || 'shop_1';
                     try {
-                        const res = await fetch(`/api/dashboard/stats?shop_id=${this.activeShopId || 'shop_1'}`, { headers: this.getHeaders() });
+                        const res = await fetch(`/api/dashboard/stats?shop_id=${encodeURIComponent(shopId)}`, { headers: this.getHeaders() });
+                        if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) return;
                         if (res.ok) {
                             this.dashboardStats = await res.json();
                         }
@@ -4666,6 +4825,7 @@
                 },
 
                 async viewProductDetail(sku) {
+                    const seq = ++this._detailModalSeq;
                     this.showDetailModal = true;
                     this.loadingDetail = true;
                     this.selectedDetailImageIndex = 0;
@@ -4675,28 +4835,32 @@
                         // Check if listed to retain Shopee URL
                         const listedItem = this.listedProducts.find(i => i.sku === sku);
                         
-                        const res = await fetch(`/api/product/${sku}`, { headers: this.getHeaders() });
+                        const [res, imgRes] = await Promise.all([
+                            fetch(`/api/product/${encodeURIComponent(sku)}`, { headers: this.getHeaders() }),
+                            fetch(`/api/product-images/${encodeURIComponent(sku)}`, { headers: this.getHeaders() })
+                        ]);
+                        if (seq !== this._detailModalSeq || !this.showDetailModal) return;
                         if (res.ok) {
                             const detail = await res.json();
-                            
-                            // Extract all high-res images
                             let imgList = [];
-                            const imgRes = await fetch(`/api/product-images/${sku}`);
-                            if (imgRes.ok) {
+                            if (imgRes && imgRes.ok) {
                                 const imgData = await imgRes.json();
                                 imgList = imgData.images || [];
                             }
+                            if (seq !== this._detailModalSeq || !this.showDetailModal) return;
                             detail.images = imgList;
                             detail.brand = detail.manufacturer || 'KTW';
                             detail.shopee_url = listedItem ? listedItem.shopee_url : null;
-                            detail.sku = detail.code;
+                            detail.sku = detail.code || sku;
                             this.activeDetailProduct = detail;
                         }
                     } catch (e) {
                         console.error('Error loading detail:', e);
                     }
-                    this.loadingDetail = false;
-                    this.$nextTick(() => lucide.createIcons());
+                    if (seq === this._detailModalSeq) {
+                        this.loadingDetail = false;
+                        this.$nextTick(() => lucide.createIcons());
+                    }
                 },
 
                 openAttachModal(product = null) {
@@ -4707,10 +4871,9 @@
                         const listed = (this.listedProducts || []).find(i => i.sku === sku);
                         const inCart = (this.selectedItems || []).find(i => i.sku === sku);
                         const cost = (product.price && product.price.value) ? product.price.value : (product.cost_price || (listed && listed.cost_price) || 0);
+                        const unifiedPrice = this.getProductPrice(product);
                         const rawPrice = (typeof product.price === 'number' || (typeof product.price === 'string' && !isNaN(product.price) && product.price !== '')) ? parseFloat(product.price) : 0;
-                        const listedPrice = (listed && parseFloat(listed.price) > 0) ? parseFloat(listed.price) : 0;
-                        const cartPrice = (inCart && parseFloat(inCart.price) > 0) ? parseFloat(inCart.price) : 0;
-                        const initialPrice = rawPrice > 0 ? rawPrice : (listedPrice > 0 ? listedPrice : (cartPrice > 0 ? cartPrice : (this.getSuggestedPrice(product) || cost)));
+                        const initialPrice = unifiedPrice > 0 ? unifiedPrice : (rawPrice > 0 ? rawPrice : cost);
                         
                         let currentUrl = product.shopee_url || (listed && listed.shopee_url) || '';
                         if (currentUrl === 'https://shopee.co.th' || currentUrl === 'https://shopee.co.th/') {
@@ -4746,48 +4909,57 @@
                 },
 
                 async saveAttach() {
+                    if (this.savingAttach) return;
                     this.savingAttach = true;
                     this.attachError = null;
+                    const shopId = this.activeShopId || 'shop_1';
                     try {
-                        // Optimistically save to local backup immediately with timestamp
-                        const nowIso = new Date().toISOString();
-                        const itemToSave = { ...this.attachForm, updated_at: nowIso };
-                        if (itemToSave.sku && itemToSave.shopee_url) {
-                            let localBackup = {};
-                            try {
-                                localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`) || '{}');
-                            } catch (e) {}
-                            localBackup[itemToSave.sku] = itemToSave;
-                            localStorage.setItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`, JSON.stringify(localBackup));
-                        }
-
                         const res = await fetch('/api/listed', {
                             method: 'POST',
                             headers: {
                                 'Content-Type': 'application/json',
                                 ...this.getHeaders()
                             },
-                            body: JSON.stringify({ ...this.attachForm, shop_id: this.activeShopId || 'shop_1' })
+                            body: JSON.stringify({ ...this.attachForm, shop_id: shopId })
                         });
-                        const data = await res.json();
-                        if (res.ok && data.success) {
-                            if (this.attachForm.sku && this.attachForm.name) {
-                                this.saveCustomTitleLocalBackup(this.attachForm.sku, this.attachForm.name);
+                        const data = await this.safeReadJson(res);
+                        if (res.ok && data && data.success) {
+                            const sku = (this.attachForm.sku || '').trim();
+                            const savedTitle = (this.attachForm.name || '').trim();
+                            const recSeo = (this.attachForm.recommended_seo_title || this.getRecommendedSeoTitle(this.attachForm) || '').trim();
+                            const isCustomTitle = Boolean(savedTitle && savedTitle !== recSeo && savedTitle !== (this.attachForm.ktw_name || '').trim());
+                            if (sku) {
+                                if (isCustomTitle) {
+                                    this.saveCustomTitleLocalBackup(sku, savedTitle);
+                                } else {
+                                    this.removeCustomTitleLocalBackup(sku);
+                                }
                             }
                             const savedPrice = parseFloat(this.attachForm.price);
-                            if (this.attachForm.sku && !isNaN(savedPrice) && savedPrice > 0) {
-                                const cartItem = (this.selectedItems || []).find(i => i.sku === this.attachForm.sku);
-                                if (cartItem && cartItem.price !== savedPrice) {
+                            const cartItem = sku ? (this.selectedItems || []).find(i => i.sku === sku) : null;
+                            if (cartItem) {
+                                let cartChanged = false;
+                                if (!isNaN(savedPrice) && savedPrice > 0 && cartItem.price !== savedPrice) {
                                     cartItem.price = savedPrice;
-                                    this.saveCartToStorage();
+                                    cartChanged = true;
                                 }
+                                if (savedTitle && cartItem.shopee_title !== savedTitle) {
+                                    cartItem.shopee_title = savedTitle;
+                                    cartItem.has_custom_seo_title = isCustomTitle;
+                                    cartChanged = true;
+                                }
+                                if (this.attachForm.shopee_url && cartItem.shopee_url !== this.attachForm.shopee_url) {
+                                    cartItem.shopee_url = this.attachForm.shopee_url;
+                                    cartChanged = true;
+                                }
+                                if (cartChanged) this.saveCartToStorage();
                             }
                             this.showAttachModal = false;
                             await this.fetchListed();
                             await this.fetchDashboardStats();
                             this.search();
                         } else {
-                            this.attachError = data.detail || 'เกิดข้อผิดพลาดในการบันทึกข้อมูล';
+                            this.attachError = (data && data.detail) || `เกิดข้อผิดพลาดในการบันทึกข้อมูล (HTTP ${res.status})`;
                         }
                     } catch (e) {
                         this.attachError = 'เกิดข้อผิดพลาดในการเชื่อมต่อ: ' + e;
@@ -4797,36 +4969,44 @@
                 },
 
                 async deleteAttach(sku) {
+                    if (this.deletingListed) return;
                     if (!confirm(`ยืนยันการยกเลิกลิงก์ Shopee ของรหัสสินค้า ${sku} หรือไม่?`)) {
                         return;
                     }
+                    this.deletingListed = true;
+                    const shopId = this.activeShopId || 'shop_1';
                     try {
-                        let localBackup = {};
-                        try {
-                            localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`) || '{}');
-                        } catch (e) {}
-                        delete localBackup[sku];
-                        localStorage.setItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`, JSON.stringify(localBackup));
-
-                        const res = await fetch(`/api/listed/${sku}?shop_id=${this.activeShopId || 'shop_1'}`, {
+                        const res = await fetch(`/api/listed/${encodeURIComponent(sku)}?shop_id=${encodeURIComponent(shopId)}`, {
                             method: 'DELETE',
                             headers: this.getHeaders()
                         });
                         if (res.ok) {
+                            try {
+                                const localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${shopId}`) || '{}');
+                                delete localBackup[sku];
+                                localStorage.setItem(`megatool_listed_products_backup_${shopId}`, JSON.stringify(localBackup));
+                            } catch (e) {}
                             await this.fetchListed();
                             await this.fetchDashboardStats();
                             this.search();
+                        } else {
+                            alert('❌ ลบรายการไม่สำเร็จ (HTTP ' + res.status + ')');
                         }
                     } catch (e) {
                         console.error('Error deleting attach:', e);
+                        alert('❌ เชื่อมต่อเซิร์ฟเวอร์ขัดข้อง');
+                    } finally {
+                        this.deletingListed = false;
+                        this.$nextTick(() => lucide.createIcons());
                     }
-                    this.$nextTick(() => lucide.createIcons());
                 },
 
                 async deleteSelectedListed() {
+                    if (this.deletingListed) return;
                     const skus = [...(this.selectedListedSkus || [])];
                     if (skus.length === 0) return;
                     if (!confirm(`ยืนยันลบรายการที่เลือกทั้งหมด ${skus.length} รายการ ออกจากแท็บ "ขายอยู่บน Shopee" ของร้านนี้?`)) return;
+                    this.deletingListed = true;
                     const shopId = this.activeShopId || 'shop_1';
                     try {
                         let localBackup = {};
@@ -4834,16 +5014,13 @@
                             localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${shopId}`) || '{}');
                         } catch (e) {}
                         for (const sku of skus) {
-                            delete localBackup[sku];
-                        }
-                        localStorage.setItem(`megatool_listed_products_backup_${shopId}`, JSON.stringify(localBackup));
-
-                        for (const sku of skus) {
-                            await fetch(`/api/listed/${encodeURIComponent(sku)}?shop_id=${encodeURIComponent(shopId)}`, {
+                            const r = await fetch(`/api/listed/${encodeURIComponent(sku)}?shop_id=${encodeURIComponent(shopId)}`, {
                                 method: 'DELETE',
                                 headers: this.getHeaders()
                             });
+                            if (r.ok) delete localBackup[sku];
                         }
+                        localStorage.setItem(`megatool_listed_products_backup_${shopId}`, JSON.stringify(localBackup));
                         this.selectedListedSkus = [];
                         await this.fetchListed();
                         await this.fetchDashboardStats();
@@ -4851,8 +5028,10 @@
                     } catch (e) {
                         console.error('Error batch deleting listed:', e);
                         alert('เกิดข้อผิดพลาดในการลบรายการ กรุณาลองใหม่อีกครั้ง');
+                    } finally {
+                        this.deletingListed = false;
+                        this.$nextTick(() => lucide.createIcons());
                     }
-                    this.$nextTick(() => lucide.createIcons());
                 },
 
                 async search() {
@@ -4867,7 +5046,8 @@
 
                     this.loading = true;
                     try {
-                        let url = `/api/search?q=${encodeURIComponent(this.searchQuery)}&in_stock=${this.inStockOnly}&exclude_spares=${this.excludeSpares}&exclude_listed=${this.excludeListed}&bestseller_only=${this.bestsellerOnly}&page=${this.currentPage}&page_size=${this.pageSize}`;
+                        const shopId = this.activeShopId || 'shop_1';
+                        let url = `/api/search?q=${encodeURIComponent(this.searchQuery)}&in_stock=${this.inStockOnly}&exclude_spares=${this.excludeSpares}&exclude_listed=${this.excludeListed}&bestseller_only=${this.bestsellerOnly}&page=${this.currentPage}&page_size=${this.pageSize}&shop_id=${encodeURIComponent(shopId)}`;
                         if (this.activeBrand) {
                             url += `&brand=${encodeURIComponent(this.activeBrand)}`;
                         }
@@ -4876,9 +5056,11 @@
                             this.currentUser = null;
                             return;
                         }
-                        const data = await res.json();
-                        this.products = data.products || [];
-                        this.totalResults = data.total || 0;
+                        const data = await this.safeReadJson(res);
+                        if (res.ok && data) {
+                            this.products = data.products || [];
+                            this.totalResults = data.total || 0;
+                        }
                     } catch (e) {
                         if (e.name === 'AbortError') {
                             return; // A newer search was launched, ignore this aborted one
@@ -5030,8 +5212,7 @@ toggleListedSort(field) {
 
                 getCartItemFeeAmount(item) {
                     const price = parseFloat(item?.price) || 0;
-                    const feePct = parseFloat(this.shopeeFeePercent);
-                    const pct = isNaN(feePct) ? 28 : feePct;
+                    const pct = this.getEffectiveShopeeFeePercent();
                     return Math.round(price * (pct / 100) * 100) / 100;
                 },
 
@@ -5059,17 +5240,20 @@ toggleListedSort(field) {
                         .filter(it => it && it.sku && (force || !(parseFloat(it.cost_price) > 0)))
                         .map(it => it.sku);
                     if (needSkus.length === 0) return;
+                    const seq = this._shopSwitchSeq;
+                    const shopId = this.activeShopId || 'shop_1';
                     this.syncingCartCosts = true;
                     try {
                         const res = await fetch('/api/cart/sync-ktw-costs', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
                             body: JSON.stringify({
-                                shop_id: this.activeShopId || 'shop_1',
+                                shop_id: shopId,
                                 skus: needSkus,
                                 force: !!force
                             })
                         });
+                        if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) return;
                         if (res.ok) {
                             const data = await res.json();
                             const costs = data.costs || {};
@@ -5101,16 +5285,18 @@ toggleListedSort(field) {
                 async syncLiveKtwListedNow() {
                     if (this.syncingKtwLive) return;
                     this.syncingKtwLive = true;
+                    const seq = this._shopSwitchSeq;
                     const shopId = this.activeShopId || 'shop_1';
                     try {
                         const res = await fetch(`/api/listed/sync-now?shop_id=${encodeURIComponent(shopId)}`, {
-                            method: 'POST'
+                            method: 'POST',
+                            headers: this.getHeaders()
                         });
+                        if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) return;
                         if (res.ok) {
                             const data = await res.json();
                             if (Array.isArray(data.items)) {
                                 this.listedProducts = data.items;
-                                this.listedSkuSet = new Set(this.listedProducts.map(i => i.sku));
                             }
                             this.$nextTick(() => lucide.createIcons());
                         }
@@ -5122,7 +5308,7 @@ toggleListedSort(field) {
                 },
 
                 async clearCartEditedCovers() {
-                    if (this.clearingEditedCovers || this.selectedItems.length === 0) return;
+                    if (this.clearingEditedCovers || this.exporting || this.batchGeneratingAutoSpec || this.selectedItems.length === 0) return;
                     if (!confirm(`ยืนยันล้าง "เฉพาะรูปปกที่แต่งแล้วทั้งหมด" ของสินค้าในตะกร้า (${this.selectedItems.length} รายการ)?\n\n• ลบเฉพาะรูปปกที่แต่งแล้ว และสลับกลับไปใช้รูปต้นฉบับ KTW\n• สินค้า ชื่อ SEO ราคา ต้นทุน และรูปมุมอื่นๆ จาก KTW จะอยู่ครบ 100%`)) {
                         return;
                     }
@@ -5139,7 +5325,11 @@ toggleListedSort(field) {
                             headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
                             body: JSON.stringify({ shop_id: shopId, skus })
                         });
-                        const data = res.ok ? await res.json() : {};
+                        const data = await this.safeReadJson(res);
+                        if (!res.ok || !data || !data.success) {
+                            alert('❌ ล้างรูปปกไม่สำเร็จ (' + ((data && data.detail) || `HTTP ${res.status}`) + ') กรุณาลองใหม่อีกครั้ง');
+                            return;
+                        }
                         const resetMap = data.reset_map || {};
 
                         // 1. Remove ONLY cart SKUs from localStorage['megatool_saved_covers']
@@ -5160,17 +5350,25 @@ toggleListedSort(field) {
                                 const cleaned = it.selected_images.filter(u => u && !isEditedUrl(u));
                                 it.selected_images = cleaned.length > 0 ? cleaned : rawPool.slice(0, 9);
                             }
-                            if (rawFirst) it.selected_image = rawFirst;
-                            else delete it.selected_image;
+                            if (rawFirst) {
+                                it.selected_image = rawFirst;
+                                it.image = rawFirst;
+                            } else {
+                                delete it.selected_image;
+                            }
                             delete it.cdn_url;
                         });
 
                         // Reset open preview modal's saved cover list if currently open on one of these SKUs
-                        if (this.activePreviewItem && skus.includes(this.activePreviewItem.sku)) {
-                            this.savedCustomCovers = [];
+                        const activePreviewSku = this.activePreviewItem && (this.activePreviewItem.sku || this.activePreviewItem.code);
+                        if (activePreviewSku && skus.includes(activePreviewSku)) {
+                            this.savedCoverImages = [];
+                            this.renderedCoverUrl = null;
+                            this.activeCustomCoverUrl = null;
+                            this.viewingSavedCover = false;
                         }
 
-                        this.saveCartToStorage();
+                        await this.saveCartToStorage(true);
                         alert(`✅ ล้างเฉพาะรูปปกที่แต่งแล้วเรียบร้อย (${data.cleared_covers || 0} รูป จาก ${skus.length} สินค้า)\nสินค้า ชื่อ SEO ราคา และรูปต้นฉบับ KTW ทั้งหมดยังอยู่ครบครับ`);
                     } catch (e) {
                         console.error('clearCartEditedCovers error:', e);
@@ -5182,8 +5380,8 @@ toggleListedSort(field) {
                 },
 
                 async batchRefreshCartSeoTitles() {
-                    if (this.batchRefreshingSeo || this.selectedItems.length === 0) return;
-                    if (!confirm(`อัปเดตชื่อสินค้า SEO สูตรขายดี (แบรนด์ + รุ่น + คำอ่านไทย + ประกันศูนย์) ให้ทั้ง ${this.selectedItems.length} รายการในตะกร้า?\n\n* แก้เฉพาะชื่อสินค้าเท่านั้น ไม่กระทบกับรูปปก รูปมุมอื่นๆ หรือราคาที่ตั้งไว้เลยครับ`)) {
+                    if (this.batchRefreshingSeo || this.exporting || this.selectedItems.length === 0) return;
+                    if (!confirm(`อัปเดตชื่อสินค้า SEO สูตรขายดี (แบรนด์ + รุ่น + คำอ่านไทย + ประกันศูนย์) ให้ทั้ง ${this.selectedItems.length} รายการในตะกร้า?\n\n* ชื่อที่ผู้ใช้แก้ไขเองไว้จะถูกเก็บไว้ไม่ถูกทับ และไม่กระทบกับรูปปกหรือราคาที่ตั้งไว้ครับ`)) {
                         return;
                     }
                     this.batchRefreshingSeo = true;
@@ -5195,7 +5393,7 @@ toggleListedSort(field) {
                         const res = await fetch('/api/cart/refresh-seo-titles', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
-                            body: JSON.stringify({ shop_id: shopId })
+                            body: JSON.stringify({ shop_id: shopId, force: false })
                         });
                         if (res.ok) {
                             const data = await res.json();
@@ -5208,14 +5406,17 @@ toggleListedSort(field) {
                                     cnt += 1;
                                 }
                             });
-                            this.saveCartToStorage();
-                            this.batchSeoDoneMsg = `✅ อัปเดต SEO ${cnt || data.updated || 0} ตัวแล้ว`;
+                            await this.saveCartToStorage(true);
+                            const preserved = data.preserved_custom || 0;
+                            this.batchSeoDoneMsg = preserved > 0
+                                ? `✅ อัปเดต SEO ${cnt || data.updated || 0} ตัว (คงชื่อแก้เอง ${preserved} ตัว)`
+                                : `✅ อัปเดต SEO ${cnt || data.updated || 0} ตัวแล้ว`;
                             setTimeout(() => { this.batchSeoDoneMsg = ''; }, 6000);
                         } else {
-                            // Local fallback using upgraded JS formula
+                            // Local fallback: never overwrite manually edited custom titles
                             let cnt = 0;
                             this.selectedItems.forEach(it => {
-                                if (it && it.sku) {
+                                if (it && it.sku && !it.has_custom_seo_title) {
                                     const rawN = it.ktw_name || it.name || it.sku;
                                     const newT = this.buildShopeeSeoTitle(it.brand || '', rawN, it.sku, false, it.warrenty || it.warranty || '');
                                     it.shopee_title = newT;
@@ -5223,7 +5424,7 @@ toggleListedSort(field) {
                                     cnt += 1;
                                 }
                             });
-                            this.saveCartToStorage();
+                            await this.saveCartToStorage(true);
                             this.batchSeoDoneMsg = `✅ อัปเดต SEO ${cnt} ตัวแล้ว`;
                             setTimeout(() => { this.batchSeoDoneMsg = ''; }, 6000);
                         }
@@ -5237,9 +5438,10 @@ toggleListedSort(field) {
                 },
 
                 async batchAutoSpecCart() {
-                    if (this.batchGeneratingAutoSpec || this.selectedItems.length === 0) return;
+                    if (this.batchGeneratingAutoSpec || this.exporting || this.clearingEditedCovers || this.selectedItems.length === 0) return;
                     this.batchGeneratingAutoSpec = true;
                     this.batchAutoSpecDoneMsg = '';
+                    const seq = this._shopSwitchSeq;
                     const shopId = this.activeShopId || 'shop_1';
                     const shopName = (this.currentShop && this.currentShop.brand_display) || (shopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL');
                     const allSkus = this.selectedItems.map(i => i.sku).filter(Boolean);
@@ -5251,6 +5453,7 @@ toggleListedSort(field) {
 
                     try {
                         for (let i = 0; i < total; i += chunkSize) {
+                            if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) break;
                             const chunkSkus = allSkus.slice(i, i + chunkSize);
                             this.batchAutoSpecProgress = `กำลังแต่งปก Ultra-HD (${Math.min(i + chunkSize, total)} / ${total})...`;
                             let res = null;
@@ -5258,7 +5461,7 @@ toggleListedSort(field) {
                                 try {
                                     res = await fetch('/api/cart/batch-auto-spec', {
                                         method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
+                                        headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
                                         body: JSON.stringify({
                                             shop_id: shopId,
                                             shop_name: shopName,
@@ -5277,6 +5480,7 @@ toggleListedSort(field) {
                                     await new Promise(r => setTimeout(r, 2000));
                                 }
                             }
+                            if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) break;
                             if (res && res.ok) {
                                 const data = await res.json();
                                 processedTotal += Number(data.processed || 0);
@@ -5355,7 +5559,7 @@ toggleListedSort(field) {
                     } else if (this.listedAlertFilter === 'low_stock') {
                         items = items.filter(i => (parseInt(i.stock) || 0) > 0 && (parseInt(i.stock) || 0) <= 5);
                     } else if (this.listedAlertFilter === 'low_margin') {
-                        items = items.filter(i => this.getNetProfit(i) < 30 && parseFloat(this.getNetProfitMargin(i)) < 7);
+                        items = items.filter(i => this.getNetProfit(i) < 30 || parseFloat(this.getNetProfitMargin(i)) < 7);
                     }
                     if (this.ledgerSearch && this.ledgerSearch.trim()) {
                         const q = this.ledgerSearch.trim().toLowerCase();
@@ -5459,8 +5663,9 @@ toggleListedSort(field) {
                     const groupMap = new Map();
                     for (const item of filtered) {
                         const url = (item.shopee_url || '').trim();
-                        const isSharedUrl = url && url !== 'https://shopee.co.th' && url !== 'https://shopee.co.th/' && this.getSharedLinkCount(url) > 1;
-                        const groupKey = isSharedUrl ? url.toLowerCase() : `single_${item.sku}`;
+                        const normUrl = this.normalizeShopeeUrl(url);
+                        const isSharedUrl = normUrl && normUrl !== 'https://shopee.co.th' && normUrl !== 'http://shopee.co.th' && this.getSharedLinkCount(url) > 1;
+                        const groupKey = isSharedUrl ? normUrl : `single_${item.sku}`;
 
                         if (!groupMap.has(groupKey)) {
                             groupMap.set(groupKey, {
@@ -5611,10 +5816,11 @@ toggleListedSort(field) {
                 addGroupListedToQueue(group) {
                     if (!group || !group.items) return;
                     for (const item of group.items) {
-                        this.addSingleListedToQueue(item);
+                        this.addSingleListedToQueue(item, false);
                     }
                     this.groupParentTitle = group.title || '';
                     this.exportMode = 'variations';
+                    this.saveCartToStorage();
                     this.switchTab('catalog');
                     this.openQueueModal();
                 },
@@ -5635,13 +5841,13 @@ toggleListedSort(field) {
 
                 getCartItemSiblingCount(item) {
                     if (!item) return 1;
-                    const url = (this.getCartItemShopeeUrl(item) || '').trim().toLowerCase();
+                    const url = this.normalizeShopeeUrl(this.getCartItemShopeeUrl(item));
                     const gid = (this.getCartItemGroupId(item) || '').trim();
                     if (gid) {
                         return (this.selectedItems || []).filter(i => (this.getCartItemGroupId(i) || '').trim() === gid).length;
                     }
-                    if (url && url !== 'https://shopee.co.th' && url !== 'https://shopee.co.th/') {
-                        return (this.selectedItems || []).filter(i => (this.getCartItemShopeeUrl(i) || '').trim().toLowerCase() === url).length;
+                    if (url && url !== 'https://shopee.co.th' && url !== 'http://shopee.co.th') {
+                        return (this.selectedItems || []).filter(i => this.normalizeShopeeUrl(this.getCartItemShopeeUrl(i)) === url).length;
                     }
                     return 1;
                 },
@@ -5661,9 +5867,9 @@ toggleListedSort(field) {
                     let groupCount = 0;
                     let singleCount = 0;
                     for (const it of this.selectedItems) {
-                        const url = (this.getCartItemShopeeUrl(it) || '').trim().toLowerCase();
+                        const url = this.normalizeShopeeUrl(this.getCartItemShopeeUrl(it));
                         const gid = (this.getCartItemGroupId(it) || '').trim();
-                        const isShared = (gid || (url && url !== 'https://shopee.co.th' && url !== 'https://shopee.co.th/' && this.getCartItemSiblingCount(it) > 1));
+                        const isShared = (gid || (url && url !== 'https://shopee.co.th' && url !== 'http://shopee.co.th' && this.getCartItemSiblingCount(it) > 1));
                         if (isShared) {
                             const key = gid ? `gid_${gid}` : `url_${url}`;
                             if (!groupKeys.has(key)) {
@@ -5708,8 +5914,8 @@ toggleListedSort(field) {
                     // 'smart_mixed' mode:
                     const urlCounts = {};
                     for (const it of this.selectedItems) {
-                        const u = (this.getCartItemShopeeUrl(it) || '').trim().toLowerCase();
-                        if (u && u !== 'https://shopee.co.th' && u !== 'https://shopee.co.th/') {
+                        const u = this.normalizeShopeeUrl(this.getCartItemShopeeUrl(it));
+                        if (u && u !== 'https://shopee.co.th' && u !== 'http://shopee.co.th') {
                             urlCounts[u] = (urlCounts[u] || 0) + 1;
                         }
                     }
@@ -5718,7 +5924,7 @@ toggleListedSort(field) {
                     for (let idx = 0; idx < this.selectedItems.length; idx++) {
                         const item = this.selectedItems[idx];
                         const gid = (this.getCartItemGroupId(item) || '').trim();
-                        const u = (this.getCartItemShopeeUrl(item) || '').trim().toLowerCase();
+                        const u = this.normalizeShopeeUrl(this.getCartItemShopeeUrl(item));
 
                         let key = '';
                         let isGroup = false;
@@ -5731,7 +5937,7 @@ toggleListedSort(field) {
                             } else {
                                 key = `single_${item.sku}_${idx}`;
                             }
-                        } else if (u && u !== 'https://shopee.co.th' && u !== 'https://shopee.co.th/' && urlCounts[u] > 1) {
+                        } else if (u && u !== 'https://shopee.co.th' && u !== 'http://shopee.co.th' && urlCounts[u] > 1) {
                             key = `url_${u}`;
                             isGroup = true;
                         } else {
@@ -5933,37 +6139,39 @@ toggleListedSort(field) {
                 },
 
                 openCloneGroupModal(group) {
-                    if (!group || !group.items) return;
+                    if (!group || !group.items || group.items.length === 0) return;
                     this.selectedListedSkus = group.items.map(i => i.sku);
-                    this.cloneTargetShop = (this.activeShopId === 'shop_1') ? 'shop_2' : 'shop_1';
-                    this.clonePriceAdjustment = 0;
-                    this.cloneAdjustmentType = 'percent';
-                    this.showCloneModal = true;
-                    this.$nextTick(() => {
-                        if (window.lucide) lucide.createIcons();
-                    });
+                    this.openCloneModal();
                 },
 
                 async deleteGroup(group) {
-                    if (!group || !group.items || group.items.length === 0) return;
+                    if (this.deletingListed || !group || !group.items || group.items.length === 0) return;
                     if (!confirm(`ยืนยันการยกเลิกสินค้าบน Shopee ทั้งกลุ่ม (${group.count} รุ่นย่อย) หรือไม่?`)) {
                         return;
                     }
-                    for (const it of group.items) {
-                        try {
-                            const bKey = `megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`;
-                            const localBackup = JSON.parse(localStorage.getItem(bKey) || '{}');
-                            delete localBackup[it.sku];
-                            localStorage.setItem(bKey, JSON.stringify(localBackup));
-
-                            await fetch(`/api/listed/${it.sku}?shop_id=${this.activeShopId || 'shop_1'}`, {
-                                method: 'DELETE',
-                                headers: this.getHeaders()
-                            });
-                        } catch(e) {}
+                    this.deletingListed = true;
+                    const shopId = this.activeShopId || 'shop_1';
+                    try {
+                        const bKey = `megatool_listed_products_backup_${shopId}`;
+                        let localBackup = {};
+                        try { localBackup = JSON.parse(localStorage.getItem(bKey) || '{}'); } catch (e) {}
+                        for (const it of group.items) {
+                            try {
+                                const r = await fetch(`/api/listed/${encodeURIComponent(it.sku)}?shop_id=${encodeURIComponent(shopId)}`, {
+                                    method: 'DELETE',
+                                    headers: this.getHeaders()
+                                });
+                                if (r.ok) delete localBackup[it.sku];
+                            } catch (e) {}
+                        }
+                        try { localStorage.setItem(bKey, JSON.stringify(localBackup)); } catch (e) {}
+                        await this.fetchListed();
+                        await this.fetchDashboardStats();
+                        this.search();
+                    } finally {
+                        this.deletingListed = false;
+                        this.$nextTick(() => lucide.createIcons());
                     }
-                    await this.fetchListed();
-                    await this.fetchDashboardStats();
                 },
 
                 openAttachModalForSameLink(parentItem) {
@@ -5985,28 +6193,39 @@ toggleListedSort(field) {
 
                 async fetchSkuForAttach() {
                     const sku = (this.attachForm.sku || '').trim().toUpperCase();
-                    if (!sku) return;
+                    if (!sku || this.fetchingAttachSku) return;
+                    this.attachError = null;
+                    this.fetchingAttachSku = true;
                     try {
-                        const res = await fetch(`/api/products/${sku}`, { headers: this.getHeaders() });
+                        const res = await fetch(`/api/product/${encodeURIComponent(sku)}`, { headers: this.getHeaders() });
                         if (res.ok) {
                             const data = await res.json();
+                            const firstImg = data.image || data.image_url
+                                || (Array.isArray(data.all_images) && data.all_images[0])
+                                || (Array.isArray(data.images) && data.images[0] && (data.images[0].url || data.images[0]))
+                                || '';
+                            const resolvedBrand = data.brand || data.manufacturer || 'KTW';
                             this.attachForm.sku = sku;
                             this.attachForm.ktw_name = data.name || sku;
-                            this.attachForm.brand = data.brand || 'KTW';
-                            this.attachForm.recommended_seo_title = this.getRecommendedSeoTitle(data);
-                            this.attachForm.name = this.resolveShopeeSeoTitle(data, data.shopee_title);
+                            this.attachForm.brand = resolvedBrand;
+                            const enriched = { ...data, sku, brand: resolvedBrand };
+                            this.attachForm.recommended_seo_title = this.getRecommendedSeoTitle(enriched);
+                            this.attachForm.name = this.resolveShopeeSeoTitle(enriched, data.shopee_title);
                             this.attachForm.cost_price = (data.price && data.price.value) ? data.price.value : (data.cost_price || 0);
-                            this.attachForm.image_url = data.image || data.image_url || (data.all_images && data.all_images[0]) || '';
+                            this.attachForm.image_url = firstImg;
                             if (!this.attachForm.price || this.attachForm.price <= 0) {
-                                this.attachForm.price = this.getSuggestedPrice(data);
+                                this.attachForm.price = this.getSuggestedPrice(enriched);
                             }
                         } else {
                             this.attachError = `ไม่พบข้อมูล SKU ${sku} ในคลัง KTW`;
                         }
                     } catch (e) {
                         console.error('fetchSkuForAttach error:', e);
+                        this.attachError = `เชื่อมต่อคลัง KTW ไม่สำเร็จสำหรับ SKU ${sku}`;
+                    } finally {
+                        this.fetchingAttachSku = false;
+                        this.$nextTick(() => lucide.createIcons());
                     }
-                    this.$nextTick(() => lucide.createIcons());
                 },
 
                 async openQueueModal() {
@@ -6081,9 +6300,11 @@ toggleListedSort(field) {
                     if (brand.toUpperCase() === 'KTW' || brand.toUpperCase() === 'OTHER') brand = '';
                     let clean = (rawName || '').trim();
                     if (brand) {
-                        const escB = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                        clean = clean.replace(new RegExp(`^\\[?${escB}(?:\\s+แท้\\s*100%)?\\]?\\s*`, 'i'), '');
-                        clean = clean.replace(new RegExp(`\\(\\s*${escB}\\s*\\)`, 'ig'), '');
+                        const escFlex = brand.split(/[\s\-]+/).filter(Boolean).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s\\-]*');
+                        if (escFlex) {
+                            clean = clean.replace(new RegExp(`^\\[?${escFlex}(?:\\s+แท้\\s*100%)?\\]?\\s*`, 'i'), '');
+                            clean = clean.replace(new RegExp(`\\(\\s*${escFlex}\\s*\\)`, 'ig'), '');
+                        }
                     }
                     clean = clean.replace(/\[.*?\]/g, '').replace(/\(\s*ใหม่\s*\)/g, '').replace(/สวิตซ์/g, 'สวิตช์').replace(/\bNO\s*ด้าม\b/gi, 'ไม่มีด้าม').trim();
                     clean = clean.replace(/เครื่องฉีดน้ำ\s*ฯ/g, 'เครื่องฉีดน้ำแรงดันสูง').replace(/เครื่องฉีดน้ำฯ/g, 'เครื่องฉีดน้ำแรงดันสูง');
@@ -6133,7 +6354,7 @@ toggleListedSort(field) {
                     else if (/^จารบี\/จาระบี/.test(clean)) clean = clean.replace(/^จารบี\/จาระบี/, 'จาระบี จารบี');
 
                     if (clean.includes('เลเซอร์')) {
-                        clean = clean.replace(/\(\s*เขียว\s*\)|(?<!แสง)เขียว/g, ' แสงเขียว ').replace(/\(\s*แดง\s*\)|(?<!แสง)แดง/g, ' แสงแดง ');
+                        clean = clean.replace(/\(\s*เขียว\s*\)|(?:สี\s*)?(?<!แสง)เขียว/g, ' แสงเขียว ').replace(/\(\s*แดง\s*\)|(?:สี\s*)?(?<!แสง)แดง/g, ' แสงแดง ');
                     }
                     clean = clean.replace(/\(\s*เครื่อง\s*\)/g, ' ').replace(/\(\s*3\s*ระบบ\s*\)/g, ' 3 ระบบ ').replace(/(?<=ระบบ)-?(?=\d)/g, ' ').replace(/\s+/g, ' ').trim();
                     if ((clean.includes('เจียร์') || clean.includes('เจียร')) && !clean.includes('100 มม') && /4\s*นิ้ว/.test(clean)) {
@@ -6145,42 +6366,51 @@ toggleListedSort(field) {
                     }
 
                     const cleanLower = `${clean} ${modelCode}`.toLowerCase();
-                    const isSpecialDrill = ['โรตารี่', 'ไร้สาย', '12v', '20v', 'dcjz', 'sds'].some(x => cleanLower.includes(x));
+                    const triggerMatches = (tr) => {
+                        const tl = tr.toLowerCase();
+                        if (/^[a-z0-9\-/+\s]+$/.test(tl)) {
+                            const esc = tl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                            return new RegExp(`(?<![a-z0-9])${esc}(?![a-z0-9])`, 'i').test(cleanLower);
+                        }
+                        return cleanLower.includes(tl);
+                    };
+                    const isAccessory = ['ดอกสว่าน', 'ดอกเจาะ', 'ใบตัด', 'ใบเจียร์', 'ใบเจียร', 'ใบเลื่อย', 'สายฉีดน้ำ', 'ปืนฉีดน้ำ', 'ก้านฉีด', 'หัวฉีด', 'แท่นชาร์จ', 'แบตเตอรี่', 'กล่องใส่', 'สายเชื่อม', 'คีมจับ'].some(x => cleanLower.includes(x));
+                    const isSpecialDrill = ['โรตารี่', 'ไร้สาย', '12v', '20v', 'dcjz', 'sds'].some(x => triggerMatches(x));
                     const rules = [
-                        { triggers: ['เครื่องเจียร์', 'เครื่องเจียร', 'หินเจียร์', 'หินเจียร', 'ลูกหมู', 'เจียร์ 4', 'เจียร 4', 'เจียร์4', 'เจียร4', 'เจียร์ 5', 'เจียร์ 7'], keywords: ['ลูกหมู', 'หินเจียร์', 'เครื่องเจียร์ไฟฟ้า'] },
-                        { triggers: ['เครื่องฉีดน้ำ', 'ปั๊มอัดฉีด', 'เครื่องฉีด'], keywords: ['ปั๊มอัดฉีด', 'แรงดันสูง', 'ล้างรถ'] },
-                        { triggers: ['ตัดหญ้า'], keywords: ['เครื่องตัดหญ้า', 'สะพายบ่า', 'งานสวน'] },
-                        { triggers: ['สว่านโรตารี่', 'โรตารี่', 'sds'], keywords: ['สว่านโรตารี่', 'สว่านกระแทก', 'เจาะปูน', 'สกัดคอนกรีต', 'SDS Plus'] },
+                        { triggers: ['เครื่องเจียร์', 'เครื่องเจียร', 'หินเจียร์', 'หินเจียร', 'ลูกหมู', 'เจียร์ 4', 'เจียร 4', 'เจียร์4', 'เจียร4', 'เจียร์ 5', 'เจียร 5', 'เจียร์ 7', 'เจียร 7'], keywords: ['ลูกหมู', 'หินเจียร์', 'เครื่องเจียร์ไฟฟ้า'], exclude: ['ใบเจียร์', 'ใบเจียร', 'ใบตัด'] },
+                        { triggers: ['เครื่องฉีดน้ำ', 'ปั๊มอัดฉีด', 'เครื่องฉีด'], keywords: ['ปั๊มอัดฉีด', 'แรงดันสูง', 'ล้างรถ'], exclude: ['สายฉีด', 'ปืนฉีด', 'หัวฉีด', 'ก้านฉีด'] },
+                        { triggers: ['ตัดหญ้า'], keywords: ['เครื่องตัดหญ้า', 'สะพายบ่า', 'งานสวน'], exclude: ['ใบตัดหญ้า', 'เอ็นตัดหญ้า', 'จานเอ็น'] },
+                        { triggers: ['สว่านโรตารี่', 'โรตารี่', 'sds'], keywords: ['สว่านโรตารี่', 'สว่านกระแทก', 'เจาะปูน', 'สกัดคอนกรีต'], exclude: ['ดอกสว่าน', 'ดอกเจาะ', 'ดอกสกัด', 'หัวจับ'] },
                         { triggers: ['ดอกสว่านเจดีย์', 'สว่านเจดีย์', 'step drill'], keywords: ['ดอกสว่านคว้านรู', 'เจาะเหล็ก', 'สแตนเลส'] },
                         { triggers: ['ดอกสว่าน', 'ดอกเจาะ', 'ดอกโรตารี่'], keywords: ['ดอกเจาะปูน', 'ดอกเจาะเหล็ก'] },
-                        { triggers: ['สว่านกระแทกชุด', 'สว่านแบต', 'สว่านไร้สาย', '12v', '20v', 'dcjz'], keywords: ['สว่านไร้สาย', 'สว่านแบต', 'ไขควงไร้สาย'] },
-                        { triggers: ['สว่านไฟฟ้า', 'สว่านไขควง', 'สว่าน 3/8', 'สว่าน 1/2', 'สว่าน 10', 'สว่าน 13', 'สว่าน'], keywords: ['สว่านไฟฟ้า', 'เจาะเหล็ก', 'เจาะไม้', 'ขันสกรู'] },
+                        { triggers: ['สว่านกระแทกชุด', 'สว่านแบต', 'สว่านไร้สาย', 'dcjz'], keywords: ['สว่านไร้สาย', 'สว่านแบต', 'ไขควงไร้สาย'], exclude: ['แท่นชาร์จ', 'แบตเตอรี่', 'ดอกสว่าน'] },
+                        { triggers: ['สว่านไฟฟ้า', 'สว่านไขควง', 'สว่าน 3/8', 'สว่าน 1/2', 'สว่าน 10', 'สว่าน 13', 'สว่าน'], keywords: ['สว่านไฟฟ้า', 'เจาะเหล็ก', 'เจาะไม้', 'ขันสกรู'], exclude: ['ดอกสว่าน', 'หัวจับ', 'แท่นจับ'] },
                         { triggers: ['ปั๊มจุ่ม', 'ปั๊มแช่', 'ไดโว่'], keywords: ['ปั๊มแช่', 'ไดโว่', 'สูบน้ำ', 'ดูดน้ำ'] },
                         { triggers: ['ปั๊มน้ำ', 'ปั๊มอัตโนมัติ', 'ปั๊มหอยโข่ง'], keywords: ['ปั๊มสูบน้ำ', 'ปั๊มน้ำบ้าน', 'การเกษตร'] },
                         { triggers: ['พัดลมอุต', 'ดูดเป่า', 'พัดลมท่อ', 'sht-'], keywords: ['พัดลมท่อดูดเป่า', 'พัดลมระบายอากาศ'] },
-                        { triggers: ['เลื่อยวงเดือน'], keywords: ['เลื่อยไฟฟ้า', 'เลื่อยตัดไม้'] },
-                        { triggers: ['แท่นตัด', 'เครื่องตัด 14', 'เครื่องตัด14', 'ไฟเบอร์ตัด'], keywords: ['แท่นตัดไฟเบอร์', 'เครื่องตัดเหล็ก', '14 นิ้ว'] },
+                        { triggers: ['เลื่อยวงเดือน'], keywords: ['เลื่อยไฟฟ้า', 'เลื่อยตัดไม้'], exclude: ['ใบเลื่อย'] },
+                        { triggers: ['แท่นตัด', 'เครื่องตัด 14', 'เครื่องตัด14', 'ไฟเบอร์ตัด'], keywords: ['แท่นตัดไฟเบอร์', 'เครื่องตัดเหล็ก', '14 นิ้ว'], exclude: ['ใบตัด'] },
                         { triggers: ['เทปพันสายไฟ', 'temflex'], keywords: ['เทปพันสายไฟ', 'ฉนวนไฟฟ้า'] },
-                        { triggers: ['คีมล็อค'], keywords: ['คีมล็อค', 'VISE-GRIP', 'จับท่อ'] },
-                        { triggers: ['คีมปาก', 'คีมตัด', 'คีมรวม'], keywords: ['คีมช่าง', 'ด้ามหุ้มฉนวน', 'CR-V'] },
-                        { triggers: ['ปั๊มลม', 'ถังลม'], keywords: ['ปั๊มลมไฟฟ้า', 'ถังลม', 'เติมลม'] },
-                        { triggers: ['ตู้เชื่อม', 'เครื่องเชื่อม', 'igbt', 'arc2', 'arc1', 'mig', 'tig'], keywords: ['ตู้เชื่อม', 'เครื่องเชื่อม', 'อินเวอร์เตอร์', 'MMA', 'IGBT'] },
+                        { triggers: ['คีมล็อค'], keywords: ['คีมล็อค', 'จับท่อ'] },
+                        { triggers: ['คีมปาก', 'คีมตัด', 'คีมรวม'], keywords: ['คีมช่าง', 'คีมจับ'] },
+                        { triggers: ['ปั๊มลม', 'ถังลม'], keywords: ['ปั๊มลมไฟฟ้า', 'ถังลม', 'เติมลม'], exclude: ['สายลม', 'หัวเติมลม', 'ปืนเป่าลม'] },
+                        { triggers: ['ตู้เชื่อม', 'เครื่องเชื่อม', 'igbt', 'arc200', 'arc210', 'arc160', 'arc250', 'mig', 'tig'], keywords: ['ตู้เชื่อม', 'เครื่องเชื่อม', 'อินเวอร์เตอร์', 'MMA', 'IGBT'], exclude: ['สายเชื่อม', 'คีมจับ', 'หน้ากาก', 'ลวดเชื่อม', 'เครื่องฉีดน้ำ'] },
                         { triggers: ['เครื่องจี้ปูน', 'จี้ปูน'], keywords: ['เครื่องสั่นคอนกรีต', 'สายจี้ปูน', 'งานก่อสร้าง'] },
                         { triggers: ['เลเซอร์', 'ระดับน้ำเลเซอร์', 'วัดระดับ'], keywords: ['ระดับน้ำเลเซอร์', 'เครื่องวัดระดับ', 'งานช่าง'] },
                         { triggers: ['เครื่องยนต์เบนซิน', 'เครื่องยนต์อเนกประสงค์', 'เครื่องยนต์เอนกประสงค์'], keywords: ['เครื่องยนต์เอนกประสงค์', '4 จังหวะ', 'การเกษตร'] },
-                        { triggers: ['จารบี', 'จาระบี'], keywords: ['จาระบีทนความร้อน', 'จารบีงานหนัก', 'หล่อลื่นลูกปืน'] },
+                        { triggers: ['จารบี', 'จาระบี'], keywords: ['จาระบีทนความร้อน', 'จาระบีงานหนัก', 'หล่อลื่นลูกปืน'] },
                         { triggers: ['โบลเวอร์', 'เครื่องเป่าลม'], keywords: ['โบลเวอร์', 'เป่าฝุ่น', 'ดูดฝุ่น'] },
                         { triggers: ['เครื่องดูดฝุ่น', 'ดูดฝุ่น'], keywords: ['ดูดฝุ่นแห้ง-เปียก', 'ดูดน้ำ'] },
-                        { triggers: ['กบไสไม้'], keywords: ['กบไฟฟ้า', 'ไสไม้'] },
-                        { triggers: ['จิ๊กซอ', 'เลื่อยชัก'], keywords: ['เลื่อยฉลุ', 'ตัดไม้'] },
-                        { triggers: ['เครื่องขัดกระดาษทราย', 'ขัดกระดาษทราย', 'ขัดสี'], keywords: ['เครื่องขัดไม้', 'ขัดสีรถ'] },
-                        { triggers: ['ประแจ', 'ชุดบล็อก', 'ลูกบล็อก', 'ด้ามฟรี'], keywords: ['เหล็ก CR-V', 'เครื่องมือช่าง'] }
+                        { triggers: ['กบไสไม้'], keywords: ['กบไฟฟ้า', 'ไสไม้'], exclude: ['ใบกบ'] },
+                        { triggers: ['จิ๊กซอ', 'เลื่อยชัก'], keywords: ['เลื่อยฉลุ', 'ตัดไม้'], exclude: ['ใบเลื่อย'] },
+                        { triggers: ['เครื่องขัดกระดาษทราย', 'ขัดกระดาษทราย', 'ขัดสี'], keywords: ['เครื่องขัดไม้', 'ขัดสีรถ'], exclude: ['กระดาษทราย'] },
+                        { triggers: ['ประแจ', 'ชุดบล็อก', 'ลูกบล็อก', 'ด้ามฟรี'], keywords: ['เครื่องมือช่าง'] }
                     ];
 
                     const descSpecs = [];
                     if (description) {
                         const dStr = String(description);
-                        if (['เชื่อม', 'arc', 'mig', 'tig', 'igbt'].some(k => cleanLower.includes(k))) {
+                        if (['เชื่อม', 'arc200', 'arc210', 'arc160', 'mig', 'tig', 'igbt'].some(k => triggerMatches(k)) && !isAccessory) {
                             const mAmp = dStr.match(/(\d{2,3}\s*[-–]\s*\d{2,3})\s*(?:แอมป์|A\b)/i);
                             if (mAmp && !cleanLower.replace(/\s+/g, '').includes(mAmp[1].replace(/\s+/g, ''))) {
                                 descSpecs.push(`${mAmp[1].replace(/\s+/g, '')} แอมป์`);
@@ -6189,7 +6419,7 @@ toggleListedSort(field) {
                                 descSpecs.push('Lift TIG');
                             }
                         }
-                        if (['ฉีดน้ำ', 'อัดฉีด'].some(k => cleanLower.includes(k))) {
+                        if (['ฉีดน้ำ', 'อัดฉีด'].some(k => cleanLower.includes(k)) && !isAccessory) {
                             if (!/\d+\s*(?:w|วัตต์)/i.test(cleanLower)) {
                                 const mW = dStr.match(/(\d{3,4})\s*(?:วัตต์|W\b)/i);
                                 if (mW) descSpecs.push(`${mW[1]} วัตต์`);
@@ -6213,16 +6443,14 @@ toggleListedSort(field) {
                     const addedKw = [...descSpecs];
                     for (const r of rules) {
                         if (isSpecialDrill && r.keywords[0] === 'สว่านไฟฟ้า') continue;
-                        if (r.triggers.some(tr => cleanLower.includes(tr.toLowerCase()))) {
+                        if (r.exclude && r.exclude.some(ex => cleanLower.includes(ex))) continue;
+                        if (r.triggers.some(tr => triggerMatches(tr))) {
                             for (const kw of r.keywords) {
                                 if (!cleanLower.includes(kw.toLowerCase()) && !addedKw.some(k => k.toLowerCase() === kw.toLowerCase())) {
                                     addedKw.push(kw);
                                 }
                             }
                         }
-                    }
-                    if ((cleanLower.includes('arc210') || cleanLower.includes('arc200')) && !cleanLower.includes('lift tig') && !addedKw.some(k => k.toLowerCase() === 'lift tig')) {
-                        addedKw.push('Lift TIG');
                     }
 
                     const thaiMap = {
@@ -6233,20 +6461,23 @@ toggleListedSort(field) {
                         'MITSUBISHI': 'มิตซูบิชิ', 'MARATHON': 'มาราธอน', 'NOVO': 'โนโว', 'WERA': 'เวร่า',
                         'TOKU': 'โทกุ', 'TOYOX': 'โตโยกซ์', 'VITAL': 'ไวทอล', 'VTECH': 'วีเทค',
                         'VALU': 'วาลู', 'HERO': 'ฮีโร่', 'HORSE': 'ฮอร์ส', 'BANDEX': 'แบนเด็กซ์',
-                        'PROTAPE': 'โปรเทป', 'SANKO': 'ซังโกะ'
+                        'PROTAPE': 'โปรเทป', 'SANKO': 'ซังโกะ', 'BOSCH': 'บ๊อช', '3M': '3เอ็ม',
+                        'WD40': 'ดับบลิวดี40', 'MILWAUKEE': 'มิลวอกี้', 'HIKOKI': 'ไฮโคคิ', 'HITACHI': 'ฮิตาชิ',
+                        'PUMPKIN': 'พัมคิน', 'TOTAL': 'โททอล', 'ZINSANO': 'ซินซาโน่', 'RYOBI': 'เรียวบิ',
+                        'OKURA': 'โอคูระ', 'ROWEL': 'โรเวล'
                     };
                     const bKey = brand.toUpperCase().replace(/[\s\-]+/g, '');
                     const thaiBrand = thaiMap[bKey] || '';
                     const thaiBrandTag = (thaiBrand && !clean.includes(thaiBrand)) ? `(${thaiBrand})` : '';
 
-                    const isConsumable = ['temflex', 'เทป', 'ดอกสว่าน', 'ใบตัด', 'ใบเจียร์', 'ใบเลื่อย', 'คีม', 'ประแจ', 'ลูกบล็อก', 'ไขควง', 'ตลับเมตร', 'ระดับน้ำ', 'สิ่ว', 'แปรงลวด', 'จารบี', 'จาระบี', 'สเปรย์', 'น้ำยา'].some(k => cleanLower.includes(k))
+                    const isConsumable = ['temflex', 'เทป', 'ดอกสว่าน', 'ใบตัด', 'ใบเจียร์', 'ใบเจียร', 'ใบเลื่อย', 'คีม', 'ประแจ', 'ลูกบล็อก', 'ไขควง', 'ตลับเมตร', 'ระดับน้ำ', 'สิ่ว', 'แปรงลวด', 'จารบี', 'จาระบี', 'สเปรย์', 'น้ำยา'].some(k => cleanLower.includes(k))
                         || ['3M', 'IRWIN', 'MARATHON', 'NACHI', 'FORCE', 'TRANE', 'WD40'].includes(bKey);
                     const cleanWar = (warranty || '').trim();
                     let trustSuffix = 'ของแท้ ประกันศูนย์';
                     if (isConsumable && !cleanWar) trustSuffix = 'ของแท้ 100%';
-                    else if (cleanWar && cleanWar !== '-') trustSuffix = `ประกันศูนย์ ${cleanWar}`;
+                    else if (cleanWar && cleanWar !== '-') trustSuffix = cleanWar.startsWith('ประกัน') ? cleanWar : `ประกันศูนย์ ${cleanWar}`;
                     else if (bKey.includes('JASIC')) trustSuffix = 'ประกันศูนย์ 2 ปี';
-                    else if (['MAKITA', 'MAKTEC', 'POLO', 'DONGCHENG', 'DEWALT', 'KARCHER', 'EBARA', 'INGCO', 'STANLEY'].some(x => bKey.includes(x))) trustSuffix = 'ประกันศูนย์ 1 ปี';
+                    else if (['MAKITA', 'MAKTEC', 'POLO', 'DONGCHENG', 'DEWALT', 'KARCHER', 'EBARA', 'INGCO', 'STANLEY', 'BOSCH'].some(x => bKey.includes(x))) trustSuffix = 'ประกันศูนย์ 1 ปี';
 
                     const modelPart = modelCode ? `รุ่น ${modelCode}` : '';
                     const lead = [brand, clean, modelPart].filter(Boolean);
@@ -6267,46 +6498,79 @@ toggleListedSort(field) {
                     return title.replace(/\s+/g, ' ').trim();
                 },
 
-                async applyRecommendedSeoForItem(item) {
-                    if (!item) return;
-                    const sku = (item.sku || item.code || '').trim();
-                    let bestTitle = this.getRecommendedSeoTitle(item);
+                async _fetchRecommendedSeoFromServer(sku, fallbackItem) {
+                    let bestTitle = this.getRecommendedSeoTitle(fallbackItem);
                     if (sku) {
                         try {
-                            const r = await fetch(`/api/seo-title/${encodeURIComponent(sku)}`);
+                            const r = await fetch(`/api/seo-title/${encodeURIComponent(sku)}`, { headers: this.getHeaders() });
                             if (r.ok) {
                                 const d = await r.json();
                                 if (d && d.recommended_seo_title) {
                                     bestTitle = d.recommended_seo_title;
-                                    item.recommended_seo_title = bestTitle;
                                 }
                             }
                         } catch (e) {}
                     }
+                    return bestTitle;
+                },
+
+                async applyRecommendedSeoForItem(item) {
+                    if (!item) return;
+                    const sku = (item.sku || item.code || '').trim();
+                    const bestTitle = await this._fetchRecommendedSeoFromServer(sku, item);
+                    item.recommended_seo_title = bestTitle;
                     item.shopee_title = bestTitle;
+                    item.has_custom_seo_title = false;
+                    this.removeCustomTitleLocalBackup(sku);
                     this.saveCartToStorage();
-                    this.saveItemShopeeTitle(item);
+                    if (sku) {
+                        fetch('/api/shopee/reset-custom-title', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                            body: JSON.stringify({ sku, shop_id: this.activeShopId || 'shop_1' })
+                        }).catch(() => {});
+                    }
                 },
 
                 async applyRecommendedSeoForPreview() {
                     if (!this.activePreviewItem) return;
                     const sku = (this.activePreviewItem.sku || this.activePreviewItem.code || '').trim();
-                    let bestTitle = this.getRecommendedSeoTitle(this.activePreviewItem);
-                    if (sku) {
-                        try {
-                            const r = await fetch(`/api/seo-title/${encodeURIComponent(sku)}`);
-                            if (r.ok) {
-                                const d = await r.json();
-                                if (d && d.recommended_seo_title) {
-                                    bestTitle = d.recommended_seo_title;
-                                    this.activePreviewItem.recommended_seo_title = bestTitle;
-                                }
-                            }
-                        } catch (e) {}
-                    }
+                    const bestTitle = await this._fetchRecommendedSeoFromServer(sku, this.activePreviewItem);
+                    this.activePreviewItem.recommended_seo_title = bestTitle;
                     this.itemShopeeTitle = bestTitle;
                     this.activePreviewItem.shopee_title = bestTitle;
-                    this.syncActiveItemShopeeTitle();
+                    this.activePreviewItem.has_custom_seo_title = false;
+                    const cartIt = (this.selectedItems || []).find(i => i.sku === sku);
+                    if (cartIt) {
+                        cartIt.shopee_title = bestTitle;
+                        cartIt.recommended_seo_title = bestTitle;
+                        cartIt.has_custom_seo_title = false;
+                        this.saveCartToStorage();
+                    }
+                    this.removeCustomTitleLocalBackup(sku);
+                    if (sku) {
+                        fetch('/api/shopee/reset-custom-title', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                            body: JSON.stringify({ sku, shop_id: this.activeShopId || 'shop_1' })
+                        }).catch(() => {});
+                    }
+                },
+
+                async applyRecommendedSeoForInlineEdit(item) {
+                    if (!item) return;
+                    const sku = (item.sku || item.code || '').trim();
+                    const bestTitle = await this._fetchRecommendedSeoFromServer(sku, item);
+                    item.recommended_seo_title = bestTitle;
+                    this.editingTitleValue = bestTitle;
+                },
+
+                async applyRecommendedSeoForAttach() {
+                    if (!this.attachForm) return;
+                    const sku = (this.attachForm.sku || '').trim();
+                    const bestTitle = await this._fetchRecommendedSeoFromServer(sku, this.attachForm);
+                    this.attachForm.recommended_seo_title = bestTitle;
+                    this.attachForm.name = bestTitle;
                 },
 
                 getRecommendedSeoTitle(item) {
@@ -6350,7 +6614,7 @@ toggleListedSort(field) {
                 // Shopee Ledger & Profit Calculation Helpers
                 getShopeeFee(price) {
                     const p = parseFloat(price) || 0;
-                    const fee = parseFloat(this.shopeeFeePercent) || 28;
+                    const fee = this.getEffectiveShopeeFeePercent();
                     return Math.round(p * (fee / 100));
                 },
 
@@ -6408,7 +6672,11 @@ toggleListedSort(field) {
                     if (inCart && inCart.price > 0) {
                         return inCart.price;
                     }
-                    // 3. Otherwise calculate from recommended formula
+                    // 3. If user typed a custom price on this unlisted catalog card
+                    if (p._customPrice && p._customPrice > 0) {
+                        return p._customPrice;
+                    }
+                    // 4. Otherwise calculate from recommended formula
                     return this.getSuggestedPrice(p);
                 },
 
@@ -6416,6 +6684,8 @@ toggleListedSort(field) {
                     const sku = p.sku || p.code;
                     const newPrice = parseFloat(String(val).replace(/,/g, '').trim());
                     if (isNaN(newPrice) || newPrice <= 0) return;
+
+                    p._customPrice = newPrice;
 
                     // 1. Update in export cart if present
                     const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
@@ -6427,26 +6697,62 @@ toggleListedSort(field) {
                     // 2. If listed on Shopee, sync to listedProducts AND server
                     const listedItem = (this.listedProducts || []).find(i => i.sku === sku);
                     if (listedItem) {
+                        const prevPrice = listedItem.price;
                         listedItem.price = newPrice;
                         listedItem.updated_at = new Date().toISOString();
-
-                        // Local backup
-                        try {
-                            const localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`) || '{}');
-                            localBackup[sku] = { ...listedItem, price: newPrice };
-                            localStorage.setItem(`megatool_listed_products_backup_${this.activeShopId || 'shop_1'}`, JSON.stringify(localBackup));
-                        } catch (e) {}
+                        const shopId = this.activeShopId || 'shop_1';
 
                         // Persist to server
                         try {
-                            await fetch('/api/listed/price', {
+                            const res = await fetch('/api/listed/price', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
-                                body: JSON.stringify({ sku: sku, price: newPrice, shop_id: this.activeShopId || 'shop_1' })
+                                body: JSON.stringify({ sku: sku, price: newPrice, shop_id: shopId })
                             });
-                            await this.fetchDashboardStats();
+                            if (res.ok) {
+                                try {
+                                    const localBackup = JSON.parse(localStorage.getItem(`megatool_listed_products_backup_${shopId}`) || '{}');
+                                    localBackup[sku] = { ...listedItem, price: newPrice };
+                                    localStorage.setItem(`megatool_listed_products_backup_${shopId}`, JSON.stringify(localBackup));
+                                } catch (e) {}
+                                await this.fetchDashboardStats();
+                            } else {
+                                listedItem.price = prevPrice;
+                                if (cartItem) { cartItem.price = prevPrice; this.saveCartToStorage(); }
+                                alert('❌ บันทึกราคาไม่สำเร็จ (HTTP ' + res.status + ')');
+                            }
                         } catch (err) {
+                            listedItem.price = prevPrice;
+                            if (cartItem) { cartItem.price = prevPrice; this.saveCartToStorage(); }
                             console.error('Failed to sync catalog price to listed products:', err);
+                        }
+                    }
+                },
+
+                async handleCartPriceChange(item) {
+                    if (!item || !item.sku) return;
+                    const newPrice = parseFloat(item.price);
+                    if (isNaN(newPrice) || newPrice <= 0) return;
+                    this.saveCartToStorage();
+                    const listedItem = (this.listedProducts || []).find(i => i.sku === item.sku);
+                    if (listedItem && parseFloat(listedItem.price) !== newPrice) {
+                        const prevPrice = listedItem.price;
+                        listedItem.price = newPrice;
+                        listedItem.updated_at = new Date().toISOString();
+                        const shopId = this.activeShopId || 'shop_1';
+                        try {
+                            const res = await fetch('/api/listed/price', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                                body: JSON.stringify({ sku: item.sku, price: newPrice, shop_id: shopId })
+                            });
+                            if (res.ok) {
+                                await this.fetchDashboardStats();
+                            } else {
+                                listedItem.price = prevPrice;
+                            }
+                        } catch (e) {
+                            listedItem.price = prevPrice;
                         }
                     }
                 },
@@ -6454,7 +6760,7 @@ toggleListedSort(field) {
                 getSuggestedPrice(p) {
                     const cost = (p.price && p.price.value) ? p.price.value : (p.cost_price || 0);
                     if (cost <= 0) return 0;
-                    const fee = parseFloat(this.shopeeFeePercent) || 0;
+                    const fee = this.getEffectiveShopeeFeePercent();
                     const margin = parseFloat(this.targetMarginPercent) || 0;
                     const minProf = parseFloat(this.minProfit) || 0;
 
@@ -6477,11 +6783,14 @@ toggleListedSort(field) {
                         const allImgs = (p.all_images && p.all_images.length > 0)
                             ? [...p.all_images]
                             : (p.images && p.images.length > 0 ? [...p.images] : (p.image ? [p.image] : []));
+                        const costVal = (p.price && p.price.value) ? parseFloat(p.price.value) : (parseFloat(p.cost_price) || 0);
                         this.selectedItems.push({
                             sku: sku,
                             name: p.name,
-                            shopee_title: p.shopee_title || p.name,
+                            ktw_name: p.name,
+                            shopee_title: this.resolveShopeeSeoTitle(p, p.shopee_title),
                             custom_model: p.custom_model || '',
+                            cost_price: costVal,
                             price: this.getProductPrice(p),
                             brand: p.brand || p.manufacturer,
                             image: allImgs[0] || p.image,
@@ -6731,7 +7040,7 @@ toggleListedSort(field) {
                     // 100% Online Sync: Send custom image order to server
                     fetch('/api/image-orders', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
                         body: JSON.stringify({ sku: sku, images: imgs })
                     }).catch(() => {});
 
@@ -6939,10 +7248,13 @@ toggleListedSort(field) {
                 },
 
                 async openCoverPreview(p, fromCart = false) {
+                    const openSeq = ++this._coverModalOpenSeq;
                     this.activePreviewItem = p;
                     this.openedFromCart = Boolean(fromCart);
                     this.selectedImageIndex = 0;
                     this.renderedCoverUrl = null;
+                    this.originalCoverUrl = null;
+                    this.viewingSavedCover = false;
                     this.generatingPreview = false;
                     this.showPreviewModal = true;
                     this.coverActiveTab = 'edit';
@@ -6981,7 +7293,7 @@ toggleListedSort(field) {
                         this.customUseTemplate = true;
                         this.userManuallyTurnedOffTemplate = false;
                         const cartCover = cartItem && (cartItem.cdn_url || cartItem.selected_image);
-                        const isCustomCartCover = cartCover && (cartCover.includes('iili.io') || cartCover.includes('/static/covers/') || cartCover.includes('_preview'));
+                        const isCustomCartCover = cartCover && (cartCover.includes('iili.io') || cartCover.includes('uguu.se') || cartCover.includes('/static/covers/') || cartCover.includes('_preview'));
                         if (isCustomCartCover) {
                             this.renderedCoverUrl = cartCover;
                             this.activeCustomCoverUrl = cartCover;
@@ -7006,12 +7318,15 @@ toggleListedSort(field) {
                         }
                     }
 
-                    // Background sync of saved covers and customizations from server
+                    // Background sync of saved covers and customizations from server (with sequence guard!)
+                    const authHdrs = this.getHeaders();
                     let serverCoversPromise = Promise.resolve();
+                    let serverCustomPromise = Promise.resolve();
                     if (sku) {
-                        serverCoversPromise = fetch(`/api/saved-covers/${encodeURIComponent(sku)}`)
+                        serverCoversPromise = fetch(`/api/saved-covers/${encodeURIComponent(sku)}`, { headers: authHdrs })
                             .then(r => r.ok ? r.json() : null)
                             .then(data => {
+                                if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                                 if (data && Array.isArray(data.covers) && data.covers.length > 0) {
                                     this.savedCoverImages = this.deduplicateSavedCovers(data.covers);
                                     try {
@@ -7031,9 +7346,10 @@ toggleListedSort(field) {
                             })
                             .catch(() => {});
 
-                        fetch(`/api/cover-customizations/${encodeURIComponent(sku)}`)
+                        serverCustomPromise = fetch(`/api/cover-customizations/${encodeURIComponent(sku)}`, { headers: authHdrs })
                             .then(r => r.ok ? r.json() : null)
                             .then(data => {
+                                if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                                 if (data && data.success && data.customizations) {
                                     const c = data.customizations;
                                     if (c.custom_category) this.customCoverCategory = c.custom_category;
@@ -7114,11 +7430,17 @@ toggleListedSort(field) {
                         lastUsed = allSettings['__last_used__'] || {};
                     } catch (e) {}
 
+                    // Wait for server customizations before applying defaults so they don't race
+                    await serverCustomPromise;
+                    if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
+
                     // Fetch defaults and KTW raw specifications
                     try {
-                        const dRes = await fetch(`/api/cover-spec-defaults/${encodeURIComponent(sku)}?shop_name=${encodeURIComponent(this.shopName)}`);
+                        const dRes = await fetch(`/api/cover-spec-defaults/${encodeURIComponent(sku)}?shop_name=${encodeURIComponent(this.shopName)}`, { headers: authHdrs });
+                        if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                         if (dRes.ok) {
                             const dData = await dRes.json();
+                            if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                             this.coverKtwDetail = dData.ktw_raw || null;
                             const serverSaved = dData.saved_customizations || null;
 
@@ -7259,9 +7581,11 @@ toggleListedSort(field) {
                     this.coverTemplateType = (existingInQueue && existingInQueue.template_type) || localStorage.getItem('megatool_cover_template_type') || 'auto_spec';
 
                     try {
-                        const res = await fetch(`/api/product-images/${sku}`, { headers: this.getHeaders() });
+                        const res = await fetch(`/api/product-images/${encodeURIComponent(sku)}`, { headers: authHdrs });
+                        if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                         if (res.ok) {
                             const data = await res.json();
+                            if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                             this.activeCustomImages = (data.custom_images || []).filter(u => !this.isCollageDeleted(u));
                             let imgs = (data.images || []).filter(u => !this.isCollageDeleted(u));
                             // Merge with client-side localStorage fallback for resilience
@@ -7289,9 +7613,10 @@ toggleListedSort(field) {
                                 if (cartItem) {
                                     cartItem.all_images = this.activePreviewItem.all_images;
                                     cartItem.custom_image_order = this.activePreviewItem.all_images;
-                                    if (!cartItem.selected_images || cartItem.selected_images.length <= 2) {
-                                        const top = cartItem.selected_image || cartItem.cdn_url || this.activePreviewItem.all_images[0];
-                                        cartItem.selected_images = [top, ...this.activePreviewItem.all_images.slice(1)];
+                                    const hasExcluded = Array.isArray(this.excludedImageIndices) && this.excludedImageIndices.length > 0;
+                                    if (!hasExcluded && (!cartItem.selected_images || cartItem.selected_images.length <= 2)) {
+                                        const top = cartItem.cdn_url || cartItem.selected_image || this.activePreviewItem.all_images[0];
+                                        cartItem.selected_images = [top, ...this.activePreviewItem.all_images.filter(u => u !== top)];
                                     }
                                 }
                             }
@@ -7300,8 +7625,11 @@ toggleListedSort(field) {
                         console.error('Error fetching images:', e);
                     }
 
+                    if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
+
                     if (!this.renderedCoverUrl && (!this.savedCoverImages || this.savedCoverImages.length === 0)) {
                         await serverCoversPromise;
+                        if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                     }
 
                     if (this.savedCoverImages && this.savedCoverImages.length > 0 && this.activePreviewItem?.all_images) {
@@ -7392,10 +7720,11 @@ toggleListedSort(field) {
                     if (this.coverMode === 'original') {
                         this.renderedCoverUrl = null;
                         this.activeCustomCoverUrl = null;
+                        const effCover = this.getEffectiveOriginalCoverUrl() || imgs[0];
                         const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
-                        if (cartItem) {
-                            cartItem.selected_image = curImg;
-                            cartItem.image = curImg;
+                        if (cartItem && effCover) {
+                            cartItem.selected_image = effCover;
+                            cartItem.image = effCover;
                             this.saveCartToStorage();
                         }
                     }
@@ -7488,7 +7817,7 @@ toggleListedSort(field) {
                             try {
                                 res = await fetch('/api/preview-cover', {
                                     method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
+                                    headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
                                     body: JSON.stringify(payload)
                                 });
                                 if (res && res.ok) break;
@@ -7609,12 +7938,19 @@ toggleListedSort(field) {
                         this.activePreviewItem.shopee_title = this.itemShopeeTitle;
                     }
 
-                    // 4. Background Server Sync (fire-and-forget)
-                    fetch('/api/cover-customizations', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ sku: sku, ...customData })
-                    }).catch(() => {});
+                    // 4. Debounced Background Server Sync (prevents 100+ rapid POST storms while typing)
+                    if (!this._coverCustomSaveTimers) this._coverCustomSaveTimers = {};
+                    if (this._coverCustomSaveTimers[sku]) clearTimeout(this._coverCustomSaveTimers[sku]);
+                    const payloadSnapshot = { sku: sku, ...customData };
+                    const authHdrs = this.getHeaders();
+                    this._coverCustomSaveTimers[sku] = setTimeout(() => {
+                        delete this._coverCustomSaveTimers[sku];
+                        fetch('/api/cover-customizations', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...authHdrs },
+                            body: JSON.stringify(payloadSnapshot)
+                        }).catch(() => {});
+                    }, 450);
                 },
 
                 async resetCoverSpecsToDefault() {
@@ -7628,7 +7964,7 @@ toggleListedSort(field) {
                         }
                     } catch (e) {}
                     try {
-                        const dRes = await fetch(`/api/cover-spec-defaults/${encodeURIComponent(sku)}?shop_name=${encodeURIComponent(this.shopName)}`);
+                        const dRes = await fetch(`/api/cover-spec-defaults/${encodeURIComponent(sku)}?shop_name=${encodeURIComponent(this.shopName)}`, { headers: this.getHeaders() });
                         if (dRes.ok) {
                             const dData = await dRes.json();
                             this.customCoverCategory = dData.category_title || '';
@@ -7695,7 +8031,7 @@ toggleListedSort(field) {
                             cartItem.selected_image = chosenUrl;
                             cartItem.image = chosenUrl;
                             if (!cartItem.selected_images) cartItem.selected_images = [];
-                            cartItem.selected_images = [chosenUrl, ...cartItem.selected_images.filter(u => u !== chosenUrl && !u.includes('_preview') && !u.includes('/static/covers/'))];
+                            cartItem.selected_images = [chosenUrl, ...cartItem.selected_images.filter(u => u && u !== chosenUrl && !u.includes('_preview') && !u.includes('/static/covers/') && !u.includes('iili.io/') && !u.includes('uguu.se/'))].slice(0, 9);
                             this.saveCartToStorage();
                         }
                         if (this.activePreviewItem) {
@@ -7759,33 +8095,70 @@ toggleListedSort(field) {
                     
                     fetch('/api/saved-covers', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
                         body: JSON.stringify({ sku: sku, url: coverUrl, cdn_url: cdnUrl, image_url: effSourceUrl, specs: specs })
                     }).catch(() => {});
                 },
 
                 async deleteSavedCoverAction(cImg) {
                     const url = (typeof cImg === 'object' && cImg.url) ? cImg.url : cImg;
+                    const cdnUrl = (typeof cImg === 'object' && cImg.cdn_url) ? cImg.cdn_url : '';
                     if (!url) return;
                     const sku = this.activePreviewItem?.sku || this.activePreviewItem?.code;
                     if (!confirm('คุณต้องการลบรูปปกแต่งนี้ออกจากรายการบันทึกใช่หรือไม่?')) return;
                     
                     const cleanUrl = url.split('?')[0];
+                    const cleanCdn = cdnUrl ? cdnUrl.split('?')[0] : '';
                     this.savedCoverImages = (this.savedCoverImages || []).filter(c => {
-                        const u = typeof c === 'object' ? c.url : c;
+                        const u = typeof c === 'object' ? (c.url || '') : String(c || '');
                         return u.split('?')[0] !== cleanUrl;
                     });
                     
-                    if (this.renderedCoverUrl && this.renderedCoverUrl.split('?')[0] === cleanUrl) {
+                    const curClean = (this.renderedCoverUrl || '').split('?')[0];
+                    const curActiveClean = (this.activeCustomCoverUrl || '').split('?')[0];
+                    const wasActive = (curClean && (curClean === cleanUrl || (cleanCdn && curClean === cleanCdn)))
+                        || (curActiveClean && (curActiveClean === cleanUrl || (cleanCdn && curActiveClean === cleanCdn)));
+                    if (wasActive) {
                         if (this.savedCoverImages.length > 0) {
                             this.selectCustomCoverAsActive(this.savedCoverImages[0]);
                         } else {
                             this.renderedCoverUrl = null;
                             this.activeCustomCoverUrl = null;
+                            this.viewingSavedCover = false;
                         }
                     }
                     
                     if (sku) {
+                        // Sync cart item if the deleted cover was active in cart
+                        const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
+                        if (cartItem) {
+                            const matchesDeleted = (u) => {
+                                const c = String(u || '').split('?')[0];
+                                return c && (c === cleanUrl || (cleanCdn && c === cleanCdn));
+                            };
+                            if (matchesDeleted(cartItem.cdn_url) || matchesDeleted(cartItem.selected_image) || matchesDeleted(cartItem.image)) {
+                                if (this.savedCoverImages.length > 0) {
+                                    const nextC = this.savedCoverImages[0];
+                                    const nextUrl = (typeof nextC === 'object' ? (nextC.cdn_url || nextC.url) : nextC) || '';
+                                    cartItem.cdn_url = (typeof nextC === 'object' && nextC.cdn_url) ? nextC.cdn_url : null;
+                                    cartItem.selected_image = nextUrl;
+                                    cartItem.image = nextUrl;
+                                } else {
+                                    const rawFirst = (Array.isArray(cartItem.all_images) ? cartItem.all_images : []).find(u => u && !u.includes('/static/covers/') && !u.includes('iili.io/') && !u.includes('uguu.se/')) || '';
+                                    cartItem.cdn_url = null;
+                                    cartItem.selected_image = rawFirst;
+                                    cartItem.image = rawFirst;
+                                }
+                                if (Array.isArray(cartItem.selected_images)) {
+                                    cartItem.selected_images = cartItem.selected_images.filter(u => !matchesDeleted(u));
+                                    if (cartItem.selected_image && !cartItem.selected_images.includes(cartItem.selected_image)) {
+                                        cartItem.selected_images.unshift(cartItem.selected_image);
+                                    }
+                                }
+                                this.saveCartToStorage();
+                            }
+                        }
+
                         try {
                             let all = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
                             all[sku] = this.savedCoverImages;
@@ -7794,7 +8167,7 @@ toggleListedSort(field) {
                         
                         fetch('/api/saved-covers', {
                             method: 'DELETE',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
                             body: JSON.stringify({ sku: sku, url: url })
                         }).catch(() => {});
                     }
@@ -8052,7 +8425,7 @@ toggleListedSort(field) {
                             const sku = this.activePreviewItem?.sku || this.activePreviewItem?.code;
                             const res = await fetch('/api/preview-cover', {
                                 method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
+                                headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
                                 body: JSON.stringify({
                                     sku: sku,
                                     image_url: curAngleImg,
@@ -8098,26 +8471,46 @@ toggleListedSort(field) {
                 },
 
                 async syncCustomTitlesWithCloud() {
+                    const shopId = this.activeShopId || 'shop_1';
                     try {
                         const localMap = JSON.parse(localStorage.getItem('megatool_custom_shopee_titles') || '{}');
                         const res = await fetch('/api/shopee/sync-custom-titles', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ titles: localMap })
+                            headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                            body: JSON.stringify({ titles: localMap, shop_id: shopId })
                         });
                         if (res.ok) {
                             const data = await res.json();
                             if (data.titles && typeof data.titles === 'object') {
-                                const merged = { ...localMap };
+                                // Server is authoritative so reset/deleted titles do not resurrect from stale localStorage
+                                const authoritative = {};
                                 for (const [k, v] of Object.entries(data.titles)) {
-                                    if (v && v.title) merged[k] = v.title;
+                                    if (v && v.title) authoritative[k] = v.title;
+                                    else if (typeof v === 'string' && v.trim()) authoritative[k] = v.trim();
                                 }
-                                localStorage.setItem('megatool_custom_shopee_titles', JSON.stringify(merged));
+                                localStorage.setItem('megatool_custom_shopee_titles', JSON.stringify(authoritative));
                             }
                         }
                     } catch (e) {
                         console.error('Error syncing custom titles with cloud:', e);
                     }
+                },
+
+                _scheduleServerCustomTitleSave(sku, title, source) {
+                    if (!sku || !title || !title.trim()) return;
+                    if (!this._titleSaveTimers) this._titleSaveTimers = {};
+                    if (this._titleSaveTimers[sku]) clearTimeout(this._titleSaveTimers[sku]);
+                    const shopId = this.activeShopId || 'shop_1';
+                    const authHdrs = this.getHeaders();
+                    const cleanTitle = title.trim();
+                    this._titleSaveTimers[sku] = setTimeout(() => {
+                        delete this._titleSaveTimers[sku];
+                        fetch('/api/shopee/save-custom-title', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...authHdrs },
+                            body: JSON.stringify({ sku: sku, title: cleanTitle, source: source, shop_id: shopId })
+                        }).catch(e => console.error('Error saving custom title:', e));
+                    }, 450);
                 },
 
                 syncActiveItemShopeeTitle() {
@@ -8126,26 +8519,20 @@ toggleListedSort(field) {
                     const it = this.selectedItems.find(i => i.sku === sku);
                     if (it) {
                         it.shopee_title = this.itemShopeeTitle;
+                        it.has_custom_seo_title = true;
                         this.saveCartToStorage();
                     }
-                    if (sku && this.itemShopeeTitle) {
+                    if (sku && this.itemShopeeTitle && this.itemShopeeTitle.trim()) {
                         this.saveCustomTitleLocalBackup(sku, this.itemShopeeTitle);
-                        fetch('/api/shopee/save-custom-title', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ sku: sku, title: this.itemShopeeTitle, source: 'web_edit' })
-                        }).catch(e => console.error('Error saving custom title:', e));
+                        this._scheduleServerCustomTitleSave(sku, this.itemShopeeTitle, 'web_edit');
                     }
                 },
 
                 saveItemShopeeTitle(item) {
-                    if (!item || !item.sku || !item.shopee_title) return;
+                    if (!item || !item.sku || !item.shopee_title || !item.shopee_title.trim()) return;
+                    item.has_custom_seo_title = true;
                     this.saveCustomTitleLocalBackup(item.sku, item.shopee_title);
-                    fetch('/api/shopee/save-custom-title', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ sku: item.sku, title: item.shopee_title, source: 'cart_edit' })
-                    }).catch(e => console.error('Error saving custom title:', e));
+                    this._scheduleServerCustomTitleSave(item.sku, item.shopee_title, 'cart_edit');
                 },
 
                 async handleShopeeExcelUpload(event) {
@@ -8155,16 +8542,18 @@ toggleListedSort(field) {
                     try {
                         const formData = new FormData();
                         formData.append('file', file);
+                        formData.append('shop_id', this.activeShopId || 'shop_1');
                         const res = await fetch('/api/shopee/import-titles-excel', {
                             method: 'POST',
+                            headers: this.getHeaders(),
                             body: formData
                         });
-                        const data = await res.json();
-                        if (res.ok && data.success) {
+                        const data = await this.safeReadJson(res);
+                        if (res.ok && data && data.success) {
                             alert(`✅ ซิงค์ชื่อล่าสุดจาก Shopee สำเร็จแล้วทั้งหมด ${data.updated_count} รายการ!\n\nระบบได้บันทึกชื่อสินค้าเหล่านี้เป็นชื่อล่าสุดอย่างถาวรแล้วครับ`);
-                            await this.fetchListedProducts();
+                            await this.fetchListed();
                         } else {
-                            alert(`เกิดข้อผิดพลาด: ${data.error || data.detail || 'ไม่สามารถอ่านไฟล์ได้'}`);
+                            alert(`เกิดข้อผิดพลาด: ${(data && (data.error || data.detail)) || `HTTP ${res.status}`}`);
                         }
                     } catch (e) {
                         alert('เกิดข้อผิดพลาดในการเชื่อมต่อ: ' + e);
@@ -8473,16 +8862,21 @@ toggleListedSort(field) {
                         this.selectedItems[existingIndex].custom_trust_s2 = this.customTrustS2;
                         this.selectedItems[existingIndex].shopee_title = this.itemShopeeTitle;
                     } else {
+                        const costVal = (this.activePreviewItem.price && this.activePreviewItem.price.value)
+                            ? parseFloat(this.activePreviewItem.price.value)
+                            : (parseFloat(this.activePreviewItem.cost_price) || 0);
                         this.selectedItems.push({
                             sku: sku,
                             name: this.activePreviewItem.name,
-                            shopee_title: this.itemShopeeTitle || this.activePreviewItem.name,
+                            ktw_name: this.activePreviewItem.ktw_name || this.activePreviewItem.name,
+                            shopee_title: this.itemShopeeTitle || this.resolveShopeeSeoTitle(this.activePreviewItem, this.activePreviewItem.shopee_title),
                             custom_model: this.customCoverModel,
                             custom_category: this.customCoverCategory,
                             custom_hero_pills: [this.customHeroPill1, this.customHeroPill2].filter(Boolean),
                             custom_spec_cards: JSON.parse(JSON.stringify(this.customSpecCards || [])),
                             custom_trust_s1: this.customTrustS1,
                             custom_trust_s2: this.customTrustS2,
+                            cost_price: costVal,
                             price: this.getProductPrice(this.activePreviewItem),
                             brand: this.activePreviewItem.brand || this.activePreviewItem.manufacturer,
                             image: coverImg,
@@ -8514,11 +8908,22 @@ toggleListedSort(field) {
                 },
 
                 async exportToShopee() {
-                    if (this.selectedItems.length === 0) return;
+                    if (this.exporting || this.batchGeneratingAutoSpec || this.batchRefreshingSeo || this.clearingEditedCovers || this.selectedItems.length === 0) return;
                     this.exporting = true;
                     this.downloadUrl = null;
+                    this.exportWarnings = [];
+                    const exportShopSeq = this._shopSwitchSeq;
                     
                     try {
+                        // Ensure latest cart changes are flushed before export
+                        if (this._cartSaveTimer) {
+                            clearTimeout(this._cartSaveTimer);
+                            this._cartSaveTimer = null;
+                        }
+                        if (this._pendingCartPayload) {
+                            await this._flushCartToServer();
+                        }
+
                         const effMode = this.exportMode || 'smart_mixed';
                         const isVar = (effMode === 'variations' && this.selectedItems.length > 1);
                         const payload = {
@@ -8569,9 +8974,9 @@ toggleListedSort(field) {
                             },
                             body: JSON.stringify(payload)
                         });
+                        const data = await this.safeReadJson(res);
 
-                        if (res.ok) {
-                            const data = await res.json();
+                        if (res.ok && data) {
                             if (data.task_id) {
                                 const taskId = data.task_id;
                                 if (this._exportPollTimer) {
@@ -8580,20 +8985,34 @@ toggleListedSort(field) {
                                 }
                                 let pollMisses = 0;
                                 let pollFinished = false;
+                                const pollStart = Date.now();
+                                const MAX_POLL_MS = 5 * 60 * 1000; // 5-minute safety deadline
                                 const pollOnce = async () => {
-                                    if (pollFinished) return;
+                                    if (pollFinished || exportShopSeq !== this._shopSwitchSeq) {
+                                        pollFinished = true;
+                                        return;
+                                    }
+                                    if (Date.now() - pollStart > MAX_POLL_MS) {
+                                        pollFinished = true;
+                                        this._exportPollTimer = null;
+                                        this.exporting = false;
+                                        alert('การสร้างไฟล์ใช้เวลานานเกินกำหนด (5 นาที) กรุณาลองกดสร้างไฟล์ใหม่อีกครั้งครับ');
+                                        this.$nextTick(() => lucide.createIcons());
+                                        return;
+                                    }
                                     try {
-                                        const pRes = await fetch(`/api/export-progress/${taskId}`, { headers: this.getHeaders() });
-                                        if (pollFinished) return;
+                                        const pRes = await fetch(`/api/export-progress/${encodeURIComponent(taskId)}`, { headers: this.getHeaders() });
+                                        if (pollFinished || exportShopSeq !== this._shopSwitchSeq) return;
                                         if (pRes.ok) {
+                                            const pData = await this.safeReadJson(pRes);
+                                            if (!pData || pollFinished) return;
                                             pollMisses = 0;
-                                            const pData = await pRes.json();
-                                            if (pollFinished) return;
                                             this.exportProgress = pData;
                                             if (pData.status === 'completed') {
                                                 pollFinished = true;
                                                 this._exportPollTimer = null;
                                                 this.downloadUrl = pData.download_url || '/api/download-export/latest-file';
+                                                this.exportWarnings = Array.isArray(pData.warnings) ? pData.warnings : [];
                                                 this.exporting = false;
                                                 this.$nextTick(() => lucide.createIcons());
                                                 if (this._lastAutoDownloadedTaskId !== taskId) {
@@ -8611,7 +9030,7 @@ toggleListedSort(field) {
                                             }
                                         } else {
                                             pollMisses += 1;
-                                            if (pRes.status === 404 || pollMisses >= 6) {
+                                            if (pRes.status === 404 || pRes.status === 401 || pollMisses >= 6) {
                                                 pollFinished = true;
                                                 this._exportPollTimer = null;
                                                 this.exporting = false;
@@ -8641,11 +9060,11 @@ toggleListedSort(field) {
                                 return;
                             } else if (data.download_url) {
                                 this.downloadUrl = data.download_url;
+                                this.exportWarnings = Array.isArray(data.warnings) ? data.warnings : [];
                                 this.exporting = false;
                             }
                         } else {
-                            const err = await res.json();
-                            alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + (err.detail || 'Unknown error'));
+                            alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + ((data && data.detail) || `HTTP ${res.status}`));
                             this.exporting = false;
                         }
                     } catch (e) {
@@ -8656,7 +9075,8 @@ toggleListedSort(field) {
                 },
 
                 async downloadExportedExcel() {
-                    if (!this.downloadUrl) return;
+                    if (!this.downloadUrl || this.downloadingExport) return;
+                    this.downloadingExport = true;
                     try {
                         const url = this.downloadUrl;
                         const fname = url.split('/').pop().split('?')[0] || `Shopee_Mass_Upload_${Date.now()}.xlsx`;
@@ -8676,7 +9096,9 @@ toggleListedSort(field) {
                         setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
                     } catch (err) {
                         console.error('downloadExportedExcel error:', err);
-                        window.location.href = this.downloadUrl;
+                        alert('เกิดข้อผิดพลาดระหว่างดาวน์โหลดไฟล์ Excel กรุณากดปุ่ม "ดาวน์โหลด" อีกครั้งครับ');
+                    } finally {
+                        this.downloadingExport = false;
                     }
                 }
             }

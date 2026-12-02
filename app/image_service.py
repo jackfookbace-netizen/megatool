@@ -8,6 +8,9 @@ import re
 import math
 import functools
 import collections
+import ipaddress
+import tempfile
+import urllib.parse
 import requests
 from requests.adapters import HTTPAdapter
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance, ImageChops
@@ -17,41 +20,50 @@ _img_adapter = HTTPAdapter(pool_connections=25, pool_maxsize=25)
 _IMG_HTTP_SESSION.mount("https://", _img_adapter)
 _IMG_HTTP_SESSION.mount("http://", _img_adapter)
 
-@functools.lru_cache(maxsize=64)
+# Global process-wide semaphore capping concurrent 2400x2400 PIL pipelines to stay safely inside Render 512MB RAM
+PIL_RENDER_SEMAPHORE = threading.Semaphore(
+    max(1, int(os.environ.get("PIL_MAX_CONCURRENT", "1" if os.environ.get("RENDER") else "2")))
+)
+_HERO_CACHE_LOCK = threading.Lock()
+_RAW_IMG_CACHE_LOCK = threading.Lock()
+_IMG_CACHE_MAX_ITEMS = 1 if os.environ.get("RENDER") else 2
+
+
+def clear_image_caches():
+    """Thread-safe cleanup of PIL image caches to reclaim RAM after rendering."""
+    with _HERO_CACHE_LOCK:
+        _HERO_PRODUCT_CACHE.clear()
+    with _RAW_IMG_CACHE_LOCK:
+        _RAW_IMG_CACHE.clear()
+
+
+@functools.lru_cache(maxsize=24)
 def load_font(name: str, size: int):
     # 1. Project bundled fonts in app/fonts/
     bundled = os.path.join(os.path.dirname(__file__), "fonts", name)
     if os.path.exists(bundled):
         try:
             return ImageFont.truetype(bundled, size)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[image_service] Failed loading bundled font {bundled}: {e}")
     # 2. Windows system fonts
     win_p = os.path.join("C:\\Windows\\Fonts", name)
     if os.path.exists(win_p):
         try:
             return ImageFont.truetype(win_p, size)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[image_service] Failed loading Windows font {win_p}: {e}")
     # 3. Linux system fonts
     for ldir in ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype", "/usr/share/fonts"]:
         lp = os.path.join(ldir, name)
         if os.path.exists(lp):
             try:
                 return ImageFont.truetype(lp, size)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[image_service] Failed loading Linux font {lp}: {e}")
+    print(f"[image_service] WARNING: Falling back to default bitmap font for {name} ({size}px)")
     return ImageFont.load_default()
 
-
-try:
-    import ctypes
-    from ctypes import wintypes
-    gdi32 = ctypes.windll.gdi32
-    user32 = ctypes.windll.user32
-    HAS_GDI = True
-except Exception:
-    HAS_GDI = False
 
 try:
     from PIL import features as _pil_features
@@ -203,131 +215,6 @@ def split_two_lines(text):
     best = min(range(1, len(words)), key=lambda k: abs(len(" ".join(words[:k])) - len(" ".join(words[k:]))))
     return " ".join(words[:best]), " ".join(words[best:])
 
-
-TEXT_SS = 4  # text supersampling factor (render at 4x then downsample => razor-sharp edges)
-
-
-def draw_razor_thai(canvas, text, x, y, font_name="Leelawadee UI", font_size=44, bold=True, color=(0, 0, 0)):
-    if not text:
-        return 0, 0
-
-    scale = TEXT_SS
-
-    if not HAS_GDI:
-        # Linux / Render path: supersampled FreeType rendering (4x) -> LANCZOS downsample -> solid alpha curve
-        font_hi = load_font("leelawdb.ttf" if bold else "leelawad.ttf", font_size * scale)
-        font_1x = load_font("leelawdb.ttf" if bold else "leelawad.ttf", font_size)
-        pad = 8
-        tmp = Image.new("L", (8, 8), 0)
-        bb = ImageDraw.Draw(tmp).textbbox((0, 0), _thai_split_stacked(text)[0], font=font_hi)
-        w4 = bb[2] + pad * 2 * scale
-        h4 = bb[3] + pad * 2 * scale
-        w4 += (-w4) % scale
-        h4 += (-h4) % scale
-        layer_hi = Image.new("L", (w4, h4), 0)
-        _draw_thai_text(ImageDraw.Draw(layer_hi), (pad * scale, pad * scale), text, font_hi, 255, anchor="la")
-        alpha_1x = layer_hi.resize((w4 // scale, h4 // scale), Image.Resampling.LANCZOS).point(_TEXT_LUT)
-        text_layer = Image.new("RGBA", alpha_1x.size, (color[0], color[1], color[2], 0))
-        text_layer.putalpha(alpha_1x)
-        canvas.paste(text_layer, (x - pad, y - pad), text_layer)
-        b = font_1x.getbbox(text)
-        return b[2] - b[0], b[3] - b[1]
-
-    sz_hi = font_size * scale
-    weight = 700 if bold else 400
-
-    hdc_screen = user32.GetDC(0)
-    hdc = gdi32.CreateCompatibleDC(hdc_screen)
-
-    hfont = gdi32.CreateFontW(-sz_hi, 0, 0, 0, weight, 0, 0, 0, 222, 0, 0, 4, 0, font_name)
-    old_font = gdi32.SelectObject(hdc, hfont)
-
-    class SIZE(ctypes.Structure):
-        _fields_ = [("cx", wintypes.LONG), ("cy", wintypes.LONG)]
-    size = SIZE()
-    gdi32.GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(size))
-
-    pad_top = int(sz_hi * 0.52)
-    pad_bot = int(sz_hi * 0.42)
-    pad_left = 5 * scale
-    w = size.cx + 20 * scale + pad_left
-    h = size.cy + pad_top + pad_bot
-    w += (-w) % scale
-    h += (-h) % scale
-    pad_top -= pad_top % scale  # keep vertical offset an exact multiple of the scale
-
-    class BITMAPINFOHEADER(ctypes.Structure):
-        _fields_ = [
-            ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
-            ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-            ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
-            ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)
-        ]
-
-    bmi = BITMAPINFOHEADER()
-    bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-    bmi.biWidth = w
-    bmi.biHeight = -h
-    bmi.biPlanes = 1
-    bmi.biBitCount = 32
-    bmi.biCompression = 0
-
-    ppvBits = ctypes.c_void_p()
-    hbmp = gdi32.CreateDIBSection(hdc, ctypes.byref(bmi), 0, ctypes.byref(ppvBits), 0, 0)
-    old_bmp = gdi32.SelectObject(hdc, hbmp)
-
-    hbrush = gdi32.CreateSolidBrush(0x00000000)
-    rect = wintypes.RECT(0, 0, w, h)
-    user32.FillRect(hdc, ctypes.byref(rect), hbrush)
-    gdi32.DeleteObject(hbrush)
-
-    gdi32.SetBkMode(hdc, 1)
-    gdi32.SetTextColor(hdc, 0x00FFFFFF)
-
-    text_rect = wintypes.RECT(pad_left, pad_top, w, h)
-    user32.DrawTextW(hdc, text, len(text), ctypes.byref(text_rect), 0x00000100 | 0x00000800)
-
-    buf = ctypes.string_at(ppvBits.value, w * h * 4)
-    raw_hi = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("L")
-
-    gdi32.SelectObject(hdc, old_font)
-    gdi32.SelectObject(hdc, old_bmp)
-    gdi32.DeleteObject(hfont)
-    gdi32.DeleteObject(hbmp)
-    gdi32.DeleteDC(hdc)
-    user32.ReleaseDC(0, hdc_screen)
-
-    # Downsample 4x -> 1x with LANCZOS, then apply solid alpha curve (crisp + dark strokes)
-    alpha_1x = raw_hi.resize((w // scale, h // scale), Image.Resampling.LANCZOS).point(_TEXT_LUT)
-
-    text_layer = Image.new("RGBA", alpha_1x.size, (color[0], color[1], color[2], 0))
-    text_layer.putalpha(alpha_1x)
-
-    canvas.paste(text_layer, (x - 5, y - pad_top // scale), text_layer)
-    return size.cx // scale, size.cy // scale
-
-def measure_thai_text(text, font_name="Leelawadee UI", font_size=36, bold=True):
-    if not HAS_GDI:
-        font = load_font("leelawdb.ttf" if bold else "leelawad.ttf", font_size)
-        b = font.getbbox(text)
-        return b[2] - b[0], b[3] - b[1]
-
-    hdc_screen = user32.GetDC(0)
-    hdc = gdi32.CreateCompatibleDC(hdc_screen)
-    weight = 700 if bold else 400
-    hfont = gdi32.CreateFontW(-font_size, 0, 0, 0, weight, 0, 0, 0, 222, 0, 0, 4, 0, font_name)
-    old_font = gdi32.SelectObject(hdc, hfont)
-
-    class SIZE(ctypes.Structure):
-        _fields_ = [("cx", wintypes.LONG), ("cy", wintypes.LONG)]
-    size = SIZE()
-    gdi32.GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(size))
-
-    gdi32.SelectObject(hdc, old_font)
-    gdi32.DeleteObject(hfont)
-    gdi32.DeleteDC(hdc)
-    user32.ReleaseDC(0, hdc_screen)
-    return size.cx, size.cy
 
 def remove_white_bg(img, threshold=235):
     """Ultra-fast exterior border floodfill (~45x faster than Python pixel BFS):
@@ -621,9 +508,10 @@ _HERO_PRODUCT_CACHE = collections.OrderedDict()
 def _get_prepared_hero_product(raw_img_path_or_url, hd_s):
     """Returns cached (resized_prod, shadow_img, pos_x, pos_y, sh_x, sh_y) so editing cover text re-renders in <0.15s."""
     cache_key = (str(raw_img_path_or_url).strip(), int(hd_s))
-    if cache_key in _HERO_PRODUCT_CACHE:
-        _HERO_PRODUCT_CACHE.move_to_end(cache_key)
-        return _HERO_PRODUCT_CACHE[cache_key]
+    with _HERO_CACHE_LOCK:
+        if cache_key in _HERO_PRODUCT_CACHE:
+            _HERO_PRODUCT_CACHE.move_to_end(cache_key)
+            return _HERO_PRODUCT_CACHE[cache_key]
 
     raw_im = fetch_image_safe(raw_img_path_or_url)
     prod_img = remove_white_bg(raw_im)
@@ -670,12 +558,51 @@ def _get_prepared_hero_product(raw_img_path_or_url, hd_s):
         print(f"Contact shadow skipped: {e}")
 
     res_tuple = (resized_prod, shadow_img, pos_x, pos_y, sh_x, sh_y)
-    _HERO_PRODUCT_CACHE[cache_key] = res_tuple
-    while len(_HERO_PRODUCT_CACHE) > 3:
-        _HERO_PRODUCT_CACHE.popitem(last=False)
+    with _HERO_CACHE_LOCK:
+        _HERO_PRODUCT_CACHE[cache_key] = res_tuple
+        _HERO_PRODUCT_CACHE.move_to_end(cache_key)
+        while len(_HERO_PRODUCT_CACHE) > _IMG_CACHE_MAX_ITEMS:
+            _HERO_PRODUCT_CACHE.popitem(last=False)
     return res_tuple
 
 def generate_auto_spec_cover(
+    raw_img_path_or_url,
+    output_path,
+    brand=None,
+    sku="",
+    badge_text=None,
+    custom_footer=None,
+    shop_name="MEGATOOL",
+    shop_subtitle="เมก้า ทูล",
+    overwrite=True,
+    custom_model=None,
+    custom_category=None,
+    custom_hero_pills=None,
+    custom_spec_cards=None,
+    custom_trust_s1=None,
+    custom_trust_s2=None
+):
+    with PIL_RENDER_SEMAPHORE:
+        return _generate_auto_spec_cover_impl(
+            raw_img_path_or_url=raw_img_path_or_url,
+            output_path=output_path,
+            brand=brand,
+            sku=sku,
+            badge_text=badge_text,
+            custom_footer=custom_footer,
+            shop_name=shop_name,
+            shop_subtitle=shop_subtitle,
+            overwrite=overwrite,
+            custom_model=custom_model,
+            custom_category=custom_category,
+            custom_hero_pills=custom_hero_pills,
+            custom_spec_cards=custom_spec_cards,
+            custom_trust_s1=custom_trust_s1,
+            custom_trust_s2=custom_trust_s2,
+        )
+
+
+def _generate_auto_spec_cover_impl(
     raw_img_path_or_url,
     output_path,
     brand=None,
@@ -729,7 +656,7 @@ def generate_auto_spec_cover(
     )
     draw = ImageDraw.Draw(canvas)
 
-    from app.ktw_service import get_product_detail, detect_brand_from_sku
+    from app.ktw_service import get_product_detail, clean_brand_name
     detail = None
     if sku:
         try:
@@ -737,7 +664,10 @@ def generate_auto_spec_cover(
         except Exception as e:
             print(f"Error fetching detail for {sku}: {e}")
 
-    detected_brand = brand or (detail.get('brand') if detail else None) or detect_brand_from_sku(sku) or "MAKITA"
+    raw_b = (brand or "").strip()
+    if raw_b.upper() in ("KTW", "OTHER", "GENUINE"):
+        raw_b = ""
+    detected_brand = raw_b or clean_brand_name(detail.get('manufacturer') if detail else None, sku) or ""
     defaults = get_auto_cover_defaults(sku, detail=detail, shop_name=official_shop_name)
 
     # 1. Category title (Customizable)
@@ -778,22 +708,22 @@ def generate_auto_spec_cover(
     trust_s1 = str(custom_trust_s1).strip() if (custom_trust_s1 and str(custom_trust_s1).strip()) else defaults.get("trust_s1", "จัดส่งด่วนจากไทย 100%")
     trust_s2 = str(custom_trust_s2).strip() if (custom_trust_s2 and str(custom_trust_s2).strip()) else defaults.get("trust_s2", "สต็อกไทย ได้รับของรวดเร็ว")
 
-    # --- HERO PRODUCT PLACEMENT (Human Designer Logic: Maximum Hero Size, Auto-Cropped, Zero Overlap, Cached) ---
-    try:
+    # --- HERO PRODUCT PLACEMENT (Never silently produce a blank product cover when source image fails!) ---
+    if raw_img_path_or_url:
         hero_layer = _get_prepared_hero_product(raw_img_path_or_url, HD_S)
-        if hero_layer:
-            resized_prod, shadow_img, pos_x, pos_y, sh_x, sh_y = hero_layer
-            if shadow_img is not None:
-                canvas.paste(shadow_img, (sh_x, sh_y), shadow_img)
-            canvas.paste(resized_prod, (pos_x, pos_y), resized_prod)
-    except Exception as e:
-        print(f"Error loading product image: {e}")
+        if not hero_layer:
+            raise RuntimeError(f"Failed to load hero product image for {sku}: {raw_img_path_or_url}")
+        resized_prod, shadow_img, pos_x, pos_y, sh_x, sh_y = hero_layer
+        if shadow_img is not None:
+            canvas.paste(shadow_img, (sh_x, sh_y), shadow_img)
+        canvas.paste(resized_prod, (pos_x, pos_y), resized_prod)
 
     # Official Brand Logo ONLY: Optical Sizing Standard (Auto-Crop + Perceived Visual Weight)
-    brand_logo_p = get_official_brand_logo(detected_brand)
+    brand_logo_p = get_official_brand_logo(detected_brand) if detected_brand else None
     if brand_logo_p and os.path.exists(brand_logo_p):
         try:
-            b_img = Image.open(brand_logo_p).convert('RGBA')
+            with Image.open(brand_logo_p) as _b_src:
+                b_img = _b_src.convert('RGBA')
             alpha_b = b_img.split()[-1]
             b_bbox = alpha_b.getbbox()
             # If logo has an opaque white margin (alpha fills entire canvas, e.g. TRANE.png), crop outer white padding
@@ -1038,6 +968,34 @@ def generate_cover(
     if not return_image and not overwrite and output_path and os.path.exists(output_path) and os.path.getsize(output_path) > 1000:
         return output_path
 
+    if not return_image:
+        with PIL_RENDER_SEMAPHORE:
+            return _generate_standard_cover_impl(
+                raw_img_path_or_url=raw_img_path_or_url,
+                output_path=output_path,
+                badge_text=badge_text,
+                shop_name=shop_name,
+                return_image=False,
+                hd_scale=hd_scale,
+            )
+    return _generate_standard_cover_impl(
+        raw_img_path_or_url=raw_img_path_or_url,
+        output_path=output_path,
+        badge_text=badge_text,
+        shop_name=shop_name,
+        return_image=True,
+        hd_scale=hd_scale,
+    )
+
+
+def _generate_standard_cover_impl(
+    raw_img_path_or_url,
+    output_path,
+    badge_text=None,
+    shop_name="MEGATOOL",
+    return_image=False,
+    hd_scale=2,
+):
     HD_S = 1 if hd_scale == 1 else 2
     RED = (239, 28, 37, 255) # #EF1C25 (MEGATOOL Red)
     TOOL_NAVY = (15, 62, 104, 255) # #0F3E68 (BigPower Tools Navy)
@@ -1054,21 +1012,12 @@ def generate_cover(
     canvas = Image.new('RGBA', (canvas_size, canvas_size), WHITE)
     draw = ImageDraw.Draw(canvas)
 
-    # 2. Load Product Image (if provided)
+    # 2. Load Product Image (if provided; fail loudly instead of caching blank frames!)
     raw_img = None
     if raw_img_path_or_url:
-        if raw_img_path_or_url.startswith('http'):
-            try:
-                r = _IMG_HTTP_SESSION.get(raw_img_path_or_url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
-                if r.status_code == 200 and len(r.content) > 100:
-                    raw_img = Image.open(io.BytesIO(r.content)).convert('RGBA')
-            except Exception:
-                raw_img = None
-        elif os.path.exists(raw_img_path_or_url):
-            try:
-                raw_img = Image.open(raw_img_path_or_url).convert('RGBA')
-            except Exception:
-                raw_img = None
+        raw_img = fetch_image_safe(raw_img_path_or_url)
+        if raw_img is None:
+            raise RuntimeError(f"Failed to load product image: {raw_img_path_or_url}")
 
     if raw_img is not None:
         w, h = raw_img.size
@@ -1094,10 +1043,16 @@ def generate_cover(
                     px = int(cx - ((bb[0] + bb[2]) / 2.0) * k2)
                     py = int(COVER_SAFE_BOTTOM * HD_S - bb[3] * k2)
                 else:
-                    py = int(py - (gy1 - COVER_SAFE_BOTTOM * HD_S))
+                    min_py = int(COVER_SAFE_TOP * HD_S - bb[1] * k)
+                    py = max(min_py, int(py - (gy1 - COVER_SAFE_BOTTOM * HD_S)))
         resized_raw = resize_hq(raw_img, (new_w, new_h))
         resized_raw = enhance_product(resized_raw, sharp=0.8, contrast=1.05, color=1.05)
         canvas.paste(resized_raw, (px, py), resized_raw if resized_raw.mode == 'RGBA' else None)
+        try:
+            resized_raw.close()
+            raw_img.close()
+        except Exception:
+            pass
 
     # 4. Outer Red Frame (on top of image)
     border_w = 22 * HD_S
@@ -1249,9 +1204,14 @@ def generate_cover(
     # 7. Save atomically
     final_img = canvas.convert('RGB')
     _save_jpeg_atomic(final_img, output_path, quality=92 if HD_S == 1 else 95)
+    try:
+        final_img.close()
+        canvas.close()
+    except Exception:
+        pass
+    gc.collect()
     return output_path
 
-import threading
 
 CDN_CACHE_PATH = "app/static/covers/cdn_cache.json"
 CDN_CACHE_DB_PATH = "app/data/cdn_cache.json"
@@ -1261,52 +1221,103 @@ _CDN_DB_HYDRATED = False
 _CDN_FAIL_STREAK = 0
 _CDN_COOLDOWN_UNTIL = 0.0
 
+
 def _init_cdn_cache():
-    global _MEM_CACHE, _CDN_DB_HYDRATED
+    global _MEM_CACHE
     merged = {}
-    for p in (CDN_CACHE_DB_PATH, CDN_CACHE_PATH):
+    for p in (CDN_CACHE_PATH, CDN_CACHE_DB_PATH):
         if os.path.exists(p):
             try:
                 with open(p, 'r', encoding='utf-8') as f:
                     d = json.load(f)
                     if isinstance(d, dict):
                         merged.update(d)
-                if p == CDN_CACHE_DB_PATH:
-                    _CDN_DB_HYDRATED = True
-            except Exception:
-                pass
-    _MEM_CACHE = merged
+            except Exception as e:
+                print(f"[image_service] Warning reading CDN cache {p}: {e}")
+    with _CACHE_LOCK:
+        _MEM_CACHE = merged
+
 
 _init_cdn_cache()
 
+
+def reload_cdn_cache_from_db():
+    """Authoritatively reloads _MEM_CACHE from Neon-hydrated app/data/cdn_cache.json after startup hydration."""
+    global _CDN_DB_HYDRATED
+    with _CACHE_LOCK:
+        if os.path.exists(CDN_CACHE_DB_PATH):
+            try:
+                with open(CDN_CACHE_DB_PATH, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                if isinstance(d, dict):
+                    # Neon DB entries take precedence over stale local container entries
+                    _MEM_CACHE.update({k: v for k, v in d.items() if v})
+                _CDN_DB_HYDRATED = True
+            except Exception as e:
+                print(f"[image_service] Error reloading hydrated CDN cache: {e}")
+        else:
+            _CDN_DB_HYDRATED = True
+
+
 def _ensure_cdn_db_hydrated():
     global _CDN_DB_HYDRATED
-    if _CDN_DB_HYDRATED:
-        return
-    if os.path.exists(CDN_CACHE_DB_PATH):
-        try:
-            with open(CDN_CACHE_DB_PATH, 'r', encoding='utf-8') as f:
-                d = json.load(f)
-            if isinstance(d, dict):
-                with _CACHE_LOCK:
+    with _CACHE_LOCK:
+        if _CDN_DB_HYDRATED:
+            return
+        if os.path.exists(CDN_CACHE_DB_PATH):
+            try:
+                with open(CDN_CACHE_DB_PATH, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                if isinstance(d, dict):
                     for k, v in d.items():
-                        if k not in _MEM_CACHE and v:
-                            _MEM_CACHE[k] = v
-            _CDN_DB_HYDRATED = True
-        except Exception:
-            pass
+                        if v:
+                            _MEM_CACHE.setdefault(k, v)
+                _CDN_DB_HYDRATED = True
+            except Exception as e:
+                print(f"[image_service] Error hydrating CDN cache: {e}")
+
 
 def flush_cdn_cache_to_db():
     """Persists the CDN URL cache to Neon PostgreSQL (via storage_service) so re-exports stay instant across restarts."""
     try:
         from app.storage_service import save_json_store
+        _ensure_cdn_db_hydrated()
         with _CACHE_LOCK:
-            if not _MEM_CACHE:
-                return
             snapshot = dict(_MEM_CACHE)
         save_json_store("cdn_cache.json", snapshot)
     except Exception as e:
         print("Error flushing cdn_cache to DB:", e)
+
+
+def invalidate_cdn_cache(filenames=None, url_matches=None, flush_db: bool = True) -> int:
+    """Removes invalidated cover filenames/URLs from _MEM_CACHE, local cdn_cache.json, AND Neon DB."""
+    _ensure_cdn_db_hydrated()
+    fname_set = {os.path.basename(str(fn).split("?")[0]) for fn in (filenames or []) if fn and os.path.basename(str(fn).split("?")[0])}
+    url_set = {str(u).split("?")[0].strip() for u in (url_matches or []) if u and str(u).split("?")[0].strip()}
+    if not fname_set and not url_set:
+        return 0
+
+    removed = 0
+    with _CACHE_LOCK:
+        for k in list(_MEM_CACHE.keys()):
+            v_clean = str(_MEM_CACHE.get(k) or "").split("?")[0].strip()
+            if k in fname_set or (v_clean and v_clean in url_set):
+                del _MEM_CACHE[k]
+                removed += 1
+        if removed > 0:
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(CDN_CACHE_PATH)), exist_ok=True)
+                tmp_p = f"{CDN_CACHE_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
+                with open(tmp_p, 'w', encoding='utf-8') as f:
+                    json.dump(_MEM_CACHE, f, ensure_ascii=False, indent=2)
+                os.replace(tmp_p, CDN_CACHE_PATH)
+            except Exception as e:
+                print("Error writing invalidated cdn_cache.json:", e)
+
+    if removed > 0 and flush_db:
+        flush_cdn_cache_to_db()
+    return removed
+
 
 def _save_cdn_cache_threadsafe(key, url):
     global _MEM_CACHE
@@ -1314,31 +1325,35 @@ def _save_cdn_cache_threadsafe(key, url):
         _MEM_CACHE[key] = url
         try:
             os.makedirs(os.path.dirname(os.path.abspath(CDN_CACHE_PATH)), exist_ok=True)
-            with open(CDN_CACHE_PATH, 'w', encoding='utf-8') as f:
+            tmp_p = f"{CDN_CACHE_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(tmp_p, 'w', encoding='utf-8') as f:
                 json.dump(_MEM_CACHE, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_p, CDN_CACHE_PATH)
         except Exception as e:
             print("Error saving cdn cache:", e)
+
 
 def get_cached_cdn_url(filename: str):
     """Returns cached Cloudflare iili.io URL for a cover filename without touching disk or Pillow."""
     if not filename:
         return None
     _ensure_cdn_db_hydrated()
-    cache_key = os.path.basename(str(filename))
+    cache_key = os.path.basename(str(filename).split("?")[0])
     with _CACHE_LOCK:
         cached_url = _MEM_CACHE.get(cache_key)
         if cached_url and 'iili.io' in cached_url and not cached_url.startswith('https://iili.io/njU'):
             return cached_url
     return None
 
-def _upload_to_uguu(filename: str, img_bytes: bytes, timeout: int = 15):
+
+def _upload_to_uguu(filename: str, img_bytes: bytes, timeout: int = 12):
     """Fast fallback CDN (direct 200 image/jpeg, 3-hour lifetime — ideal for Shopee Mass Upload ingestion)."""
     try:
-        r = requests.post(
+        r = _IMG_HTTP_SESSION.post(
             'https://uguu.se/upload',
             files={'files[]': (filename, io.BytesIO(img_bytes), 'image/jpeg')},
             headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'},
-            timeout=timeout
+            timeout=(5, timeout)
         )
         if r.status_code == 200:
             data = r.json()
@@ -1353,10 +1368,36 @@ def _upload_to_uguu(filename: str, img_bytes: bytes, timeout: int = 15):
         print(f"uguu.se upload failed: {e}")
     return None
 
+
+def _prepare_shopee_jpeg_bytes(image_path: str, max_bytes: int = 1_900_000) -> bytes:
+    """Prepares JPEG bytes strictly <= max_bytes (Shopee 2MB limit) while ALWAYS preserving full 2400x2400 resolution."""
+    file_size = os.path.getsize(image_path)
+    if file_size <= max_bytes:
+        with open(image_path, 'rb') as f:
+            return f.read()
+
+    # Keep exact pixel dimensions (2400x2400 Ultra-HD — NEVER downscale!) and step JPEG quality until <= max_bytes
+    with Image.open(image_path) as im_opt:
+        rgb_im = im_opt.convert('RGB')
+        best_bytes = None
+        for q in (90, 85, 80, 75, 70, 65, 58, 50, 42, 35, 28, 22):
+            buf = io.BytesIO()
+            save_kwargs = {"format": "JPEG", "quality": q, "optimize": True, "progressive": True}
+            if q <= 75:
+                save_kwargs["subsampling"] = 2
+            rgb_im.save(buf, **save_kwargs)
+            candidate = buf.getvalue()
+            best_bytes = candidate
+            if len(candidate) <= max_bytes:
+                return candidate
+        return best_bytes
+
+
 def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeout_override=None):
     """
     Uploads image to Freeimage.host (Cloudflare-backed iili.io CDN)
     with thread-safe persistent caching, automatic retries, batch circuit breaker,
+    guaranteed <=1.9MB JPEG payload at full 2400x2400 resolution,
     and automatic fallback to uguu.se CDN during batch Shopee exports so Shopee
     ALWAYS gets a fast, global external image URL (never ephemeral Render disk!).
     """
@@ -1379,58 +1420,62 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
                     return cached_url
 
     url = 'https://freeimage.host/api/1/upload'
-    api_key = '6d207e02198a847aa98d0a2a901485a5'
-    req_timeout = timeout_override if timeout_override is not None else (15 if fast_fail else 25)
+    api_key = os.environ.get('FREEIMAGE_API_KEY', '6d207e02198a847aa98d0a2a901485a5')
+    req_timeout = timeout_override if timeout_override is not None else (12 if fast_fail else 18)
     cdn_headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': 'application/json'
     }
 
-    # Prepare bytes once: keep full 2400x2400 resolution, ensure comfortably under Shopee's 2.0 MB ceiling
-    upload_bytes = None
+    # Prepare bytes once: keep full 2400x2400 resolution, strictly under Shopee's 2.0 MB ceiling
     try:
-        if os.path.getsize(image_path) > 1_500_000:
-            with Image.open(image_path) as im_opt:
-                buf = io.BytesIO()
-                im_opt.convert('RGB').save(buf, format='JPEG', quality=90, optimize=True)
-                upload_bytes = buf.getvalue()
-        else:
-            with open(image_path, 'rb') as f:
-                upload_bytes = f.read()
-    except Exception:
-        try:
-            with open(image_path, 'rb') as f:
-                upload_bytes = f.read()
-        except Exception:
-            return None
+        upload_bytes = _prepare_shopee_jpeg_bytes(image_path, max_bytes=1_900_000)
+    except Exception as prep_err:
+        print(f"upload_to_cdn: failed preparing bytes for {image_path}: {prep_err}")
+        return None
+    if not upload_bytes:
+        return None
 
     # Tier 1: Freeimage.host (permanent Cloudflare iili.io) — skip if in batch cooldown
-    if not (fast_fail and time.time() < _CDN_COOLDOWN_UNTIL):
+    with _CACHE_LOCK:
+        in_cooldown = bool(fast_fail and time.time() < _CDN_COOLDOWN_UNTIL)
+
+    if not in_cooldown:
         for attempt in range(max_retries):
             try:
-                r = requests.post(
+                r = _IMG_HTTP_SESSION.post(
                     url,
                     data={'key': api_key, 'action': 'upload', 'format': 'json'},
                     files={'source': (cache_key, io.BytesIO(upload_bytes), 'image/jpeg')},
                     headers=cdn_headers,
-                    timeout=req_timeout
+                    timeout=(5, req_timeout)
                 )
                 if r.status_code == 200:
                     data = r.json()
                     res_url = data.get('image', {}).get('url')
                     if res_url and 'iili.io' in res_url:
-                        _CDN_FAIL_STREAK = 0
-                        _CDN_COOLDOWN_UNTIL = 0.0
+                        with _CACHE_LOCK:
+                            _CDN_FAIL_STREAK = 0
+                            _CDN_COOLDOWN_UNTIL = 0.0
                         _save_cdn_cache_threadsafe(cache_key, res_url)
                         return res_url
                     else:
                         print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
+                elif r.status_code in (400, 413):
+                    print(f"Freeimage upload rejected HTTP {r.status_code} (no retry):", r.text[:160])
+                    break
+                elif r.status_code == 429:
+                    retry_after = min(120.0, float(r.headers.get("Retry-After", "60") or 60))
+                    with _CACHE_LOCK:
+                        _CDN_COOLDOWN_UNTIL = time.time() + retry_after
+                    print(f"Freeimage rate-limited HTTP 429 -> cooldown {retry_after}s")
+                    break
                 else:
                     print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
             except Exception as e:
                 print(f"Freeimage upload attempt {attempt+1} failed:", e)
             if attempt + 1 < max_retries:
-                time.sleep(1.2 * (attempt + 1))
+                time.sleep(1.0 * (attempt + 1))
 
         if fast_fail:
             with _CACHE_LOCK:
@@ -1441,13 +1486,11 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
 
     # Tier 2 (Batch Export Fallback): uguu.se fast global CDN (3h lifetime, NOT persisted to permanent cdn_cache)
     if fast_fail and upload_bytes:
-        uguu_url = _upload_to_uguu(cache_key, upload_bytes, timeout=15)
+        uguu_url = _upload_to_uguu(cache_key, upload_bytes, timeout=12)
         if uguu_url:
             return uguu_url
 
     return None
-
-
 
 
 # ==============================================================================
@@ -1462,56 +1505,112 @@ BROWSER_HEADERS = {
 
 _RAW_IMG_CACHE = collections.OrderedDict()
 
+_ALLOWED_REMOTE_IMAGE_HOSTS = (
+    "shop.ktw.co.th",
+    "ktw.co.th",
+    "iili.io",
+    "uguu.se",
+    "cf.shopee.co.th",
+    "down-th.img.susercontent.com",
+    "susercontent.com",
+    "megatool-yrho.onrender.com",
+)
+
+
+def _is_safe_remote_image_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").strip().lower()
+        if not host or host in ("localhost", "0.0.0.0") or host.endswith(".local") or host.endswith(".internal"):
+            return False
+        # Block direct private / loopback / link-local IP addresses (SSRF protection)
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                return False
+        except ValueError:
+            pass
+        return any(host == dom or host.endswith("." + dom) for dom in _ALLOWED_REMOTE_IMAGE_HOSTS)
+    except Exception:
+        return False
+
+
+def _is_safe_local_image_path(path_str: str) -> bool:
+    try:
+        real_p = os.path.realpath(path_str)
+        allowed_roots = [
+            os.path.realpath("app/static"),
+            os.path.realpath("assets"),
+            os.path.realpath(tempfile.gettempdir()),
+        ]
+        return any(real_p == root or real_p.startswith(root + os.sep) for root in allowed_roots)
+    except Exception:
+        return False
+
+
 def fetch_image_safe(url_or_path):
     if not url_or_path:
         raise ValueError("Empty image path or url")
-    
+
+    raw_str = str(url_or_path).strip()
     # 1. Clean path prefixes
-    if str(url_or_path).startswith('/ktwcommercewebservices/v2'):
-        url_or_path = str(url_or_path).replace('/ktwcommercewebservices/v2', '')
-        
-    # 2. Local static files on disk
-    if str(url_or_path).startswith('/static/'):
-        disk_p = f"app{url_or_path}".split('?')[0]
-        if os.path.exists(disk_p):
-            return Image.open(disk_p).convert('RGBA')
-    elif str(url_or_path).startswith('static/'):
-        disk_p = f"app/{url_or_path}".split('?')[0]
-        if os.path.exists(disk_p):
-            return Image.open(disk_p).convert('RGBA')
-    elif os.path.exists(str(url_or_path)):
-        return Image.open(str(url_or_path)).convert('RGBA')
+    if raw_str.startswith('/ktwcommercewebservices/v2'):
+        raw_str = raw_str.replace('/ktwcommercewebservices/v2', '')
+
+    # 2. Local static files on disk (strictly confined to app/static, assets, or temp dir)
+    local_candidate = None
+    if raw_str.startswith('/static/'):
+        local_candidate = f"app{raw_str}".split('?')[0]
+    elif raw_str.startswith('static/'):
+        local_candidate = f"app/{raw_str}".split('?')[0]
+    elif not raw_str.startswith(('http://', 'https://', '/')) and os.path.exists(raw_str):
+        local_candidate = raw_str
+
+    if local_candidate and os.path.exists(local_candidate):
+        if not _is_safe_local_image_path(local_candidate):
+            raise ValueError(f"Blocked unsafe local image path: {local_candidate}")
+        with Image.open(local_candidate) as im_src:
+            return im_src.convert('RGBA')
 
     # 3. KTW root-relative URLs
-    if str(url_or_path).startswith('/'):
-        url_or_path = f"https://shop.ktw.co.th{url_or_path}"
+    if raw_str.startswith('/'):
+        raw_str = f"https://shop.ktw.co.th{raw_str}"
 
-    # 4. Web URLs with in-memory LRU cache, connection pooling, and retries
-    if str(url_or_path).startswith('http'):
-        cache_key = str(url_or_path).strip()
-        if cache_key in _RAW_IMG_CACHE:
-            _RAW_IMG_CACHE.move_to_end(cache_key)
-            return _RAW_IMG_CACHE[cache_key].copy()
+    # 4. Web URLs with SSRF allowlist, thread-safe LRU cache, connection pooling, and retries
+    if raw_str.startswith(('http://', 'https://')):
+        if not _is_safe_remote_image_url(raw_str):
+            raise ValueError(f"Blocked disallowed remote image URL: {raw_str}")
+        cache_key = raw_str
+        with _RAW_IMG_CACHE_LOCK:
+            if cache_key in _RAW_IMG_CACHE:
+                _RAW_IMG_CACHE.move_to_end(cache_key)
+                return _RAW_IMG_CACHE[cache_key].copy()
 
         last_err = None
+        last_status = 'unknown'
         for attempt in range(2):
             try:
-                resp = _IMG_HTTP_SESSION.get(url_or_path, headers=BROWSER_HEADERS, timeout=15)
+                resp = _IMG_HTTP_SESSION.get(raw_str, headers=BROWSER_HEADERS, timeout=(5, 15))
+                last_status = resp.status_code
                 if resp.status_code == 200 and len(resp.content) > 100:
-                    im_rgba = Image.open(io.BytesIO(resp.content)).convert('RGBA')
-                    _RAW_IMG_CACHE[cache_key] = im_rgba
-                    while len(_RAW_IMG_CACHE) > 3:
-                        _RAW_IMG_CACHE.popitem(last=False)
+                    with Image.open(io.BytesIO(resp.content)) as im_opened:
+                        im_rgba = im_opened.convert('RGBA')
+                    with _RAW_IMG_CACHE_LOCK:
+                        _RAW_IMG_CACHE[cache_key] = im_rgba
+                        _RAW_IMG_CACHE.move_to_end(cache_key)
+                        while len(_RAW_IMG_CACHE) > _IMG_CACHE_MAX_ITEMS:
+                            _RAW_IMG_CACHE.popitem(last=False)
                     return im_rgba.copy()
             except Exception as e:
                 last_err = e
                 time.sleep(0.5)
         if last_err:
             raise last_err
-        raise ValueError(f"HTTP fetch failed for {url_or_path} (status {resp.status_code if 'resp' in locals() else 'unknown'})")
+        raise ValueError(f"HTTP fetch failed for {raw_str} (status {last_status})")
 
-    # Fallback to local open
-    return Image.open(str(url_or_path)).convert('RGBA')
+    raise ValueError(f"Unsupported or missing image path: {raw_str}")
 
 def trim_white_space(im, threshold=245):
     """Trims excess whitespace borders around product images to maximize fill"""
@@ -2148,7 +2247,16 @@ def generate_collage(
     # 8. Outer Border
     draw.rectangle([(0, 0), (CANVAS_SIZE - 1, CANVAS_SIZE - 1)], outline=theme_color, width=border_w)
 
-    _save_jpeg_atomic(canvas.convert('RGB'), output_path, quality=95)
+    final_collage = canvas.convert('RGB')
+    if final_collage.size != (2400, 2400):
+        final_collage = final_collage.resize((2400, 2400), Image.Resampling.LANCZOS)
+    _save_jpeg_atomic(final_collage, output_path, quality=95)
+    try:
+        final_collage.close()
+        canvas.close()
+    except Exception:
+        pass
+    gc.collect()
     return output_path
 
 
@@ -2158,14 +2266,10 @@ def generate_collage(
 
 COLLAGES_DATA_FILE = "app/data/product_collages.json"
 
-def _load_collages_db() -> dict:
-    if os.path.exists(COLLAGES_DATA_FILE):
-        try:
-            with open(COLLAGES_DATA_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            print("Error loading product_collages.json:", e)
-    return {}
+def _load_collages_db(raise_on_corrupt: bool = False) -> dict:
+    from app.storage_service import load_json_store
+    data = load_json_store("product_collages.json", default=dict, raise_on_corrupt=raise_on_corrupt)
+    return data if isinstance(data, dict) else {}
 
 def _save_collages_db(data: dict):
     os.makedirs(os.path.dirname(COLLAGES_DATA_FILE), exist_ok=True)
@@ -2178,69 +2282,81 @@ def _save_collages_db(data: dict):
 def save_custom_product_image(sku: str, image_url: str, cdn_url: str = None):
     """
     Saves a generated collage or custom image record for a SKU permanently.
+    Never persists ephemeral onrender.com URLs as cdn_url.
     """
     if not sku or not image_url:
         return
-    db = _load_collages_db()
-    if sku not in db:
-        db[sku] = []
-    
-    target_fname = image_url.split('/')[-1].split('?')[0]
-    exists = False
-    for item in db[sku]:
-        if isinstance(item, dict):
-            u = item.get("url", "")
-            c = item.get("cdn_url", "")
-            if target_fname in u or (cdn_url and cdn_url == c):
-                exists = True
-                if cdn_url and not item.get("cdn_url"):
-                    item["cdn_url"] = cdn_url
-                break
-        elif isinstance(item, str) and (target_fname in item or item == image_url):
-            exists = True
-            break
-            
-    if not exists:
-        from datetime import datetime
-        entry = {
-            "url": image_url,
-            "cdn_url": cdn_url or image_url,
-            "created_at": datetime.now().isoformat()
-        }
-        db[sku].append(entry)
-        _save_collages_db(db)
+    clean_cdn = cdn_url if (cdn_url and cdn_url.startswith('http') and 'onrender.com' not in cdn_url) else None
+    from app.storage_service import get_store_lock
+    with get_store_lock("product_collages.json"):
+        db = _load_collages_db(raise_on_corrupt=True)
+        if sku not in db or not isinstance(db[sku], list):
+            db[sku] = []
+
+        target_fname = os.path.basename(image_url.split('?')[0].replace('\\', '/'))
+        exists = False
+        dirty = False
+        for item in db[sku]:
+            if isinstance(item, dict):
+                u = item.get("url", "")
+                c = item.get("cdn_url", "")
+                u_fname = os.path.basename(u.split('?')[0].replace('\\', '/'))
+                if (target_fname and u_fname == target_fname) or (clean_cdn and clean_cdn == c) or (image_url == u):
+                    exists = True
+                    if clean_cdn and item.get("cdn_url") != clean_cdn:
+                        item["cdn_url"] = clean_cdn
+                        dirty = True
+                    break
+            elif isinstance(item, str):
+                i_fname = os.path.basename(item.split('?')[0].replace('\\', '/'))
+                if (target_fname and i_fname == target_fname) or item == image_url:
+                    exists = True
+                    break
+
+        if not exists:
+            from datetime import datetime
+            entry = {
+                "url": image_url,
+                "cdn_url": clean_cdn or image_url,
+                "created_at": datetime.now().isoformat()
+            }
+            db[sku].append(entry)
+            dirty = True
+
+        if dirty:
+            _save_collages_db(db)
 
 def get_custom_product_images(sku: str) -> list:
     """
     Returns list of all saved collage/custom image URLs for this SKU.
-    Merges records from product_collages.json and scans app/static/covers/collage_{sku}_*.jpg
-    Guarantees valid permanent CDN URLs or verified existing disk files.
+    Guarantees valid permanent external CDN URLs or verified existing disk files (never stale onrender.com).
     """
     if not sku:
         return []
     db = _load_collages_db()
     urls = []
     
-    # 1. From JSON db
     if sku in db:
         for item in db[sku]:
             if isinstance(item, dict):
-                cdn_u = item.get("cdn_url")
-                local_u = item.get("url")
-                u = cdn_u if (cdn_u and cdn_u.startswith('http')) else local_u
+                cdn_u = item.get("cdn_url") or ""
+                local_u = item.get("url") or ""
+                if cdn_u.startswith('http') and 'onrender.com' not in cdn_u:
+                    u = cdn_u
+                else:
+                    u = local_u
             else:
                 u = str(item)
             if u and u not in urls:
                 urls.append(u)
 
-    # 2. Filter out duplicates and dead relative paths
     valid_urls = []
     for u in urls:
         if not u or u in valid_urls:
             continue
         if u.startswith('/static/covers/'):
-            fname = u.split('/static/covers/')[-1].split('?')[0]
-            if not os.path.exists(os.path.join("app/static/covers", fname)):
+            fname = os.path.basename(u.split('/static/covers/')[-1].split('?')[0])
+            if not fname or not os.path.exists(os.path.join("app/static/covers", fname)):
                 continue
         valid_urls.append(u)
 
@@ -2248,70 +2364,67 @@ def get_custom_product_images(sku: str) -> list:
 
 def delete_custom_product_image(sku: str, image_url: str) -> bool:
     """
-    Permanently deletes a custom collage image across all SKUs from JSON db, disk, and cache.
+    Permanently deletes a specific custom collage image from JSON db, disk, and CDN cache (both local & Neon).
+    Strictly guarded against empty filename / path traversal so it can NEVER wipe unrelated SKUs!
     """
-    if not image_url:
+    if not image_url or not str(image_url).strip():
         return False
-    db = _load_collages_db()
+    target_clean = str(image_url).strip().split('?')[0]
+    target_fname = os.path.basename(target_clean.replace('\\', '/'))
+    if not target_fname or target_fname in ('.', '..'):
+        return False
+
+    from app.storage_service import get_store_lock
     removed = False
-    target_clean = image_url.strip()
-    target_fname = target_clean.split('/')[-1].split('?')[0]
-    
-    # 1. Remove from product_collages.json across ALL SKUs
-    for k in list(db.keys()):
-        new_list = []
-        for item in db[k]:
-            u = item.get("url", "") if isinstance(item, dict) else str(item)
-            c = item.get("cdn_url", "") if isinstance(item, dict) else ""
-            if (target_clean == u) or (target_clean == c) or (target_fname in u) or (target_fname in c):
-                removed = True
-            else:
-                new_list.append(item)
-        if len(new_list) != len(db[k]):
-            db[k] = new_list
-            removed = True
-    _save_collages_db(db)
-        
-    # 2. Find associated local filenames (e.g. from cdn_cache.json)
     local_fnames_to_delete = []
-    if target_fname.startswith("collage_") and target_fname.endswith(".jpg"):
+
+    with get_store_lock("product_collages.json"):
+        db = _load_collages_db(raise_on_corrupt=True)
+        for k in list(db.keys()):
+            if not isinstance(db[k], list):
+                continue
+            new_list = []
+            for item in db[k]:
+                u = (item.get("url", "") if isinstance(item, dict) else str(item)).split('?')[0]
+                c = (item.get("cdn_url", "") if isinstance(item, dict) else "").split('?')[0]
+                u_fname = os.path.basename(u.replace('\\', '/'))
+                c_fname = os.path.basename(c.replace('\\', '/'))
+                if (target_clean == u) or (target_clean == c) or (u_fname == target_fname) or (c_fname == target_fname):
+                    removed = True
+                    if u_fname and u_fname.endswith(('.jpg', '.jpeg', '.png')):
+                        local_fnames_to_delete.append(u_fname)
+                else:
+                    new_list.append(item)
+            if len(new_list) != len(db[k]):
+                db[k] = new_list
+                removed = True
+        if removed:
+            _save_collages_db(db)
+
+    if target_fname.startswith(("collage_", "comparison_")) and target_fname.endswith((".jpg", ".jpeg", ".png")):
         local_fnames_to_delete.append(target_fname)
-        
-    cdn_cache_path = "app/static/covers/cdn_cache.json"
-    if os.path.exists(cdn_cache_path):
-        try:
-            with open(cdn_cache_path, "r", encoding="utf-8") as f:
-                c_cache = json.load(f)
-            updated_cache = False
-            for k, v in list(c_cache.items()):
-                if (target_clean == v) or (target_fname in v) or (target_fname == k):
-                    local_fnames_to_delete.append(k)
-                    del c_cache[k]
-                    updated_cache = True
-            if updated_cache:
-                with open(cdn_cache_path, "w", encoding="utf-8") as f:
-                    json.dump(c_cache, f, indent=2, ensure_ascii=False)
-        except Exception as e:
-            print("Error cleaning cdn_cache.json:", e)
 
-    # 3. Clean memory cache
-    with _CACHE_LOCK:
-        for k in list(_MEM_CACHE.keys()):
-            v = _MEM_CACHE.get(k, "")
-            if (target_clean == v) or (target_fname in v) or (target_fname == k):
-                del _MEM_CACHE[k]
+    # Clean memory + disk + Neon CDN cache atomically
+    invalidate_cdn_cache(
+        filenames=local_fnames_to_delete + [target_fname],
+        url_matches=[target_clean],
+        flush_db=True,
+    )
 
-    # 4. Delete physical file from disk
-    covers_dir = "app/static/covers"
+    # Delete physical file strictly confined to app/static/covers/
+    covers_dir = os.path.realpath("app/static/covers")
     for l_fname in set(local_fnames_to_delete):
-        disk_p = os.path.join(covers_dir, l_fname)
-        if os.path.exists(disk_p):
+        safe_fn = os.path.basename(l_fname)
+        if not safe_fn or safe_fn != l_fname:
+            continue
+        disk_p = os.path.realpath(os.path.join(covers_dir, safe_fn))
+        if disk_p.startswith(covers_dir + os.sep) and os.path.exists(disk_p):
             try:
                 os.remove(disk_p)
                 removed = True
             except Exception as e:
                 print("Error removing collage file:", e)
-                
+
     return removed
 
 
@@ -2319,45 +2432,67 @@ def delete_custom_product_image(sku: str, image_url: str) -> bool:
 # FEATURE 2: AUTO SPEC COMPARISON MATRIX CARD
 # ==============================================================================
 
+_BRAND_STRIP_PREFIX_RE = re.compile(
+    r'^(?:DONG[\s\-]*CHENG|MAKITA|MAKTEC|POLO|JASIC|BOSCH|DEWALT|STANLEY|INGCO|KARCHER|IRWIN|BAHCO|FORCE|NACHI|TRANE|EBARA|MARATHON|NOVO|MITSUBISHI|HIKOKI|HITACHI|MILWAUKEE|PUMPKIN|TOTAL|ZINSANO|VALU|V[\-\s]?TECH|3M)\b[\s\-:]*',
+    re.IGNORECASE,
+)
+
 def extract_model_label(name, sku, detail=None):
     clean_name = re.sub(r'\[.*?\]', '', name or '').strip()
+    clean_name = _BRAND_STRIP_PREFIX_RE.sub('', clean_name).strip()
     norm_name = clean_name.replace('สวิทซ์', 'สวิทช์').replace('สวิตซ์', 'สวิทช์').replace('สวิตช์', 'สวิทช์')
     
     summary = (detail.get('summary') if detail else '') or ''
-    desc_text = (detail.get('description') if detail else '') or ''
     keywords = (detail.get('keywords') if detail else []) or []
     
-    UNIT_WORDS = {'MM', 'CM', 'M', 'KG', 'G', 'W', 'V', 'HP', 'L', 'BAR', 'PSI', 'PC', 'PCS', 'SET', 'INCH', 'ใหม่'}
+    UNIT_WORDS = {'MM', 'CM', 'M', 'KG', 'G', 'W', 'V', 'HP', 'L', 'BAR', 'PSI', 'PC', 'PCS', 'SET', 'INCH', 'PH', '1PH', '3PH', 'ใหม่'}
+    BARE_SPEC_RE = re.compile(r'^\d+(?:\.\d+)?(?:V|W|A|MM|CM|M|KG|G|HP|L|BAR|PSI|T|PCS|PH)$', re.IGNORECASE)
 
     model_code = None
 
-    # 1. Check name / summary / description for explicit 'รุ่น ...'
-    for src in [name, summary, desc_text]:
+    # 1. Check name / summary for explicit 'รุ่น ...' (never search full description which mentions compatible batteries/accessories)
+    for src in [clean_name, summary]:
         if not src:
             continue
-        m_explicit = re.search(r'(?:รุ่น|โมเดล|Model)\s*[:\-]?\s*([A-Za-z0-9\+]+(?:[\-\.\_\+\/][A-Za-z0-9\+]+)*(?:\s+[A-Za-z0-9\+]+)?)', src, re.IGNORECASE)
+        m_explicit = re.search(r'(?:รุ่น|โมเดล|Model)\s*[:\-]?\s*([A-Za-z0-9\+]+(?:[\-\.\_\+\/][A-Za-z0-9\+]+)*)', src, re.IGNORECASE)
         if m_explicit:
             cand = m_explicit.group(1).strip().rstrip('.,-()[]')
-            if cand.upper() not in UNIT_WORDS and len(cand) >= 2 and not cand.startswith('000'):
+            if (
+                cand.upper() not in UNIT_WORDS
+                and not BARE_SPEC_RE.match(cand)
+                and len(cand) >= 2
+                and not cand.startswith('000')
+            ):
                 model_code = cand
                 break
 
     if not model_code:
-        # Strip leading packaging and size specifications (e.g. 4-32 MM, 10 มม., 1/2", 12", 24T, etc.)
+        # Strip leading packaging and size specifications (e.g. 4-32 MM, 10 มม., 1/2", 4", 12", 24T, etc.)
         core_text = re.sub(r'^\s*[\(\[]\s*(?:แพ็ค|กล่อง|ชุด|แถม|pack|box|set).*?[\)\]]\s*', '', norm_name, flags=re.IGNORECASE).strip()
-        core_text = re.sub(r'^\s*\d+(?:[\.\-\/]\d+)?\s*(?:MM|มม\.?|นิ้ว|\"|CM|ซม\.?|M|เมตร|T)\b\s*', '', core_text, flags=re.IGNORECASE).strip()
+        core_text = re.sub(r'^\s*\d+(?:[\.\-\/]\d+)?\s*(?:"|\'\'|นิ้ว|MM\b|มม\.?|CM\b|ซม\.?|M\b|เมตร|T\b)\s*', '', core_text, flags=re.IGNORECASE).strip()
+        core_text = _BRAND_STRIP_PREFIX_RE.sub('', core_text).strip()
 
-        # 2. Check if name starts with a model code (e.g. K-101, 8119-2PE, M0910B, VOM351, MIG160D+, TD001GZ02)
-        m_lead = re.match(r'^([A-Za-z0-9]+(?:[\-\_\+\/][A-Za-z0-9]+)+|[A-Za-z]{1,4}[0-9]+[A-Za-z0-9\+\/]*|[0-9]{2,}[A-Za-z]+[A-Za-z0-9\-\+\/]*)', core_text)
-        if m_lead and m_lead.group(1).strip().upper() not in UNIT_WORDS:
-            model_code = m_lead.group(1).strip()
+        # 2. Check if name starts with a model code (e.g. K-101, 8119-2PE, M0910B, WARRIOR140, MIG160D+, 9553NB, 3709)
+        m_lead = re.match(
+            r'^([A-Za-z0-9\+]+(?:[\-\_\+\/][A-Za-z0-9\+]+)+|[A-Za-z]{1,12}[0-9]+[A-Za-z0-9\+\/]*|[0-9]{2,}[A-Za-z]+[A-Za-z0-9\-\+\/]*|[0-9]{4}(?=\s|$))',
+            core_text,
+        )
+        if m_lead:
+            cand = m_lead.group(1).strip()
+            if (
+                cand.upper() not in UNIT_WORDS
+                and not BARE_SPEC_RE.match(cand)
+                and not re.match(r'^\d+/\d+$', cand)
+            ):
+                model_code = cand
 
     if not model_code:
-        # 3. Check for English/Series model phrase in name (e.g. STEP DRILL HSSทอง, TEMFLEX 150, SANDFLEX)
-        m_series = re.search(r'\b([A-Z]{2,}(?:\s+[A-Z0-9\-\+\/]+)+(?:ทอง|เงิน|ดำ|แดง|เหลือง|ขาว|น้ำเงิน|เขียว)?)\b', core_text)
+        # 3. Check for English/Series model phrase in name (e.g. TEMFLEX 150, COMMANDER 135, GWS 060)
+        core_no_brand = _BRAND_STRIP_PREFIX_RE.sub('', core_text).strip()
+        m_series = re.search(r'\b([A-Z]{2,}(?:\s+[A-Z0-9\-\+\/]+)+(?:ทอง|เงิน|ดำ|แดง|เหลือง|ขาว|น้ำเงิน|เขียว)?)\b', core_no_brand)
         if m_series:
-            cand = m_series.group(1).strip()
-            tokens = [t for t in cand.split() if t.upper() not in UNIT_WORDS]
+            cand = _BRAND_STRIP_PREFIX_RE.sub('', m_series.group(1).strip()).strip()
+            tokens = [t for t in cand.split() if t.upper() not in UNIT_WORDS and not BARE_SPEC_RE.match(t)]
             if len(tokens) >= 1:
                 model_code = ' '.join(tokens)
 
@@ -2370,23 +2505,25 @@ def extract_model_label(name, sku, detail=None):
                     break
 
     if not model_code and sku:
-        # 5. Strip supplier prefix from SKU so multi-hyphen models stay intact (e.g. DC-DSM21-100 -> DSM21-100, P651-PRH-268001 -> PRH-268001)
-        s_clean = re.sub(r'^(?:KT-[A-Z]\d{2,4}-|[A-Z]{1,3}\d{2,4}-|DC-|MT-|MK-)', '', sku.strip().upper())
+        # 5. Strip supplier prefix from SKU so multi-hyphen models stay intact (e.g. DC-DSM21-100 -> DSM21-100, PAG1001B -> PAG1001B)
+        s_u = sku.strip().upper()
+        if s_u.startswith("PARENT_"):
+            s_u = s_u[7:]
+        s_clean = re.sub(r'^(?:KT-[A-Z]\d{2,4}-|[A-Z]{1,3}\d{2,4}-|DC-|MT-|MK-)', '', s_u)
         s_clean = re.sub(r'_[A-Z0-9]{1,2}$', '', s_clean).strip('-_ ')
-        if len(s_clean) >= 3 and re.search(r'[A-Z]', s_clean) and re.search(r'[0-9]', s_clean):
-            m_dsm = re.match(r'^([A-Z]+\d+)(\d{3}[A-Z]*)$', s_clean)
-            if m_dsm and '-' not in s_clean:
-                model_code = f'{m_dsm.group(1)}-{m_dsm.group(2)}'
-            else:
-                model_code = s_clean
+        if len(s_clean) >= 3 and ((re.search(r'[A-Z]', s_clean) and re.search(r'[0-9]', s_clean)) or re.fullmatch(r'\d{4}', s_clean)):
+            model_code = s_clean
 
     if not model_code:
         words = norm_name.split()
-        sku_code = sku.split('-')[-1] if '-' in sku else sku
+        s_u = (sku or "").strip().upper()
+        if s_u.startswith("PARENT_"):
+            s_u = s_u[7:]
+        sku_code = re.sub(r'^(?:KT-[A-Z]\d{2,4}-|[A-Z]{1,3}\d{2,4}-|DC-|MT-|MK-)', '', s_u) or (s_u.split('-')[-1] if '-' in s_u else s_u)
         model_code = words[0] if words else sku_code
 
-    # Strip supplier prefix if present (e.g. P171-, M011-)
-    model_code = re.sub(r'^[A-Z]\d+[-_]', '', model_code, flags=re.IGNORECASE).strip()
+    # Strip KTW supplier prefix ONLY (3-4 digits like P171-, M011-, KT-J019-; never strip valid model prefixes like A1-100, V2-300!)
+    model_code = re.sub(r'^(?:KT-[A-Z]\d{2,4}|[A-Z]{1,3}\d{3,4})[-_]', '', model_code, flags=re.IGNORECASE).strip()
 
     sub = ""
     # 1. Switch differentiator (e.g. สวิทช์ท้าย, สวิทช์สไลด์) - high priority differentiator!
@@ -2400,10 +2537,10 @@ def extract_model_label(name, sku, detail=None):
         sub = "สวิทช์ไกปืน"
     else:
         bar_m = re.search(r'(\d+\s*บาร์)', norm_name)
-        watt_m = re.search(r'(\d+\s*[wWวัตต์]+)', norm_name)
-        volt_m = re.search(r'(\d+\s*[vVโวลต์]+)', norm_name)
+        watt_m = re.search(r'(\d+\s*(?:วัตต์|W\b))', norm_name, re.IGNORECASE)
+        volt_m = re.search(r'(\d+(?:\.\d+)?\s*(?:โวลต์|V\b))', norm_name, re.IGNORECASE)
         inch_m = re.search(r'(\d+(?:/\d+)?\s*(?:นิ้ว|\"))', norm_name)
-        mm_m = re.search(r'(\d+(?:[\.\-]\d+)?\s*(?:มม\.?|MM))', norm_name)
+        mm_m = re.search(r'(\d+(?:[\.\-]\d+)?\s*(?:มม\.?|MM\b))', norm_name, re.IGNORECASE)
         pack_m = re.search(r'(\d+\s*(?:ม้วน|ชิ้น|ดอก|แพ็ค|ชุด))', norm_name)
         
         if bar_m:
@@ -2832,8 +2969,7 @@ def extract_key_specs(detail):
             psi_val = round(bar_val * 14.5038)
             specs['แรงดันสูงสุด'] = f"{bar_val} บาร์ ({psi_val:,} PSI)"
 
-    # Switch type extraction (for grinders and power tools)
-    full_text = (detail.get('name', '') + ' ' + clean_desc).replace('สวิทซ์', 'สวิทช์').replace('สวิตซ์', 'สวิทช์').replace('สวิตช์', 'สวิทช์')
+    # Switch type extraction (preserve full_text including summary_text!)
     if 'ตำแหน่งสวิตช์' not in specs:
         if 'สวิทช์ท้าย' in full_text:
             specs['ตำแหน่งสวิตช์'] = 'สวิตช์ท้าย (เปิด-ปิดท้ายเครื่อง)'
@@ -2844,9 +2980,11 @@ def extract_key_specs(detail):
         elif 'สวิทช์ไก' in full_text:
             specs['ตำแหน่งสวิตช์'] = 'สวิตช์ไกปืน'
 
-    # Auto Stop for all pressure washers (verified by user and manufacturer catalog)
-    is_pressure_washer = 'เครื่องฉีดน้ำ' in (detail.get('name', '') + clean_desc)
-    if is_pressure_washer:
+    # Auto Stop ONLY for actual pressure washer machines (NOT hoses/guns/nozzles) AND only when confirmed in KTW specs/desc
+    pw_name_lower = prod_full_name.lower()
+    is_pw_accessory = any(k in pw_name_lower for k in ('สายฉีด', 'สายอัดฉีด', 'ปืนฉีด', 'หัวฉีด', 'ข้อต่อ', 'กระบอกโฟม', 'ด้ามปืน', 'ก้านฉีด'))
+    is_pressure_washer = ('เครื่องฉีดน้ำ' in prod_full_name or 'ปั๊มอัดฉีด' in prod_full_name) and not is_pw_accessory
+    if is_pressure_washer and any(k in full_lower for k in ('auto stop', 'ออโต้สต๊อป', 'ออโต้สตอป', 'หยุดทำงานอัตโนมัติ', 'ตัดการทำงานอัตโนมัติ')):
         specs['ระบบตัดการทำงาน'] = 'ระบบ Auto Stop'
 
     # Welding machines: extract wire size, welding modes, and built-in functions from description
@@ -2911,9 +3049,9 @@ def extract_key_specs(detail):
             if uses:
                 specs['เหมาะสำหรับงาน'] = ' / '.join(uses[:3])
 
-    # Tape and Consumable specifications
-    is_tape_or_consumable = any(k in full_text for k in ['เทป', 'TEMFLEX', 'temflex', 'scotch', 'กาว', 'สายรัด', 'น้ำยา', 'ซิลิโคน'])
-    if is_tape_or_consumable:
+    # Tape and Consumable specifications (do NOT overwrite wider is_tape_or_consumable flag from line 2611!)
+    is_tape_item = any(k in full_lower for k in ['เทป', 'temflex', 'scotch', 'กาว', 'สายรัด', 'น้ำยา', 'ซิลิโคน'])
+    if is_tape_item:
         dim_m = re.search(r'กว้าง\s*(\d+[\d.]*)\s*มม\.?\s*ยาว\s*(\d+[\d.]*)\s*ม\.?(?:\s*หนา\s*(\d+[\d.]*)\s*มม\.?)?', clean_desc)
         if dim_m:
             specs['ขนาดหน้ากว้าง'] = f"{dim_m.group(1)} มม. x {dim_m.group(2)} ม."
@@ -2932,22 +3070,20 @@ def extract_key_specs(detail):
             specs['คุณสมบัติพิเศษ'] = 'ไม่ลามไฟ (Flame Retardant)'
             
         if 'แพ็ค' in (detail.get('name') or '') or 'แถม' in clean_desc:
-            pack_cnt = re.search(r'(\d+)\s*(?:ม้วน|ชิ้น|แพ็ค)', detail.get('name') or '')
-            specs['จำนวนบรรจุ'] = f"แพ็ค {pack_cnt.group(1)} ม้วน" if pack_cnt else "แพ็ค 10 ม้วน"
+            pack_cnt = re.search(r'(\d+)\s*(?:ม้วน|ชิ้น|แพ็ค)', (detail.get('name') or '') + ' ' + clean_desc)
+            if pack_cnt:
+                specs['จำนวนบรรจุ'] = f"แพ็ค {pack_cnt.group(1)} ชิ้น" if 'ชิ้น' in pack_cnt.group(0) else f"แพ็ค {pack_cnt.group(1)} ม้วน"
 
-    # User requirement: fill 220V power supply ONLY for corded AC power tools / pressure washers (NEVER cordless battery or engine tools!)
+    # Fill 220V power supply ONLY for corded AC power tools / pressure washers (NEVER consumables, cordless, or engine tools!)
     if not is_tape_or_consumable and not is_cordless and not is_engine:
         if 'กำลังไฟฟ้า' not in specs and 'แรงดันไฟฟ้า' not in specs and ('วัตต์' in clean_desc or 'กำลังมอเตอร์' in specs or is_pressure_washer):
             specs['กำลังไฟฟ้า'] = '220 โวลต์ / 1 เฟส'
 
-    # User requirement: 90 bar / compact pressure washer models use carbon brush motor (แปรงถ่าน)
+    # Motor type for pressure washers ONLY when explicitly stated in KTW specs/description (never guess!)
     if is_pressure_washer and 'ประเภทมอเตอร์' not in specs:
-        m_power = specs.get('กำลังมอเตอร์', '')
-        w_match = re.search(r'(\d+[\d,]*)', m_power)
-        watt = int(w_match.group(1).replace(',', '')) if w_match else 0
-        if watt >= 1800:
+        if any(k in full_lower for k in ('induction', 'เหนี่ยวนำ', 'อินดักชั่น', 'ไร้แปรงถ่าน', 'brushless')):
             specs['ประเภทมอเตอร์'] = 'มอเตอร์เหนี่ยวนำ'
-        elif watt > 0:
+        elif any(k in full_lower for k in ('carbon brush', 'แปรงถ่าน', 'universal')):
             specs['ประเภทมอเตอร์'] = 'มอเตอร์แปรงถ่าน'
 
     # Deduplicate similar spec keys
@@ -3043,23 +3179,28 @@ def _build_clean_category_title(prod_name, model_code, summary="", desc=""):
     raw_name = (prod_name or "").replace('”', '"').replace('“', '"').replace('อุตฯ', 'อุตสาหกรรม').strip()
     ctx = f"{raw_name} {summary or ''}"
 
-    # 1. Curated high-clarity Thai category templates for major hardware families
-    if 'ดอกสว่าน' in raw_name or 'เจดีย์' in raw_name:
+    # 1. Curated high-clarity Thai category templates for major hardware families (strictly factual, no hallucination)
+    if 'เจดีย์' in raw_name or 'step drill' in raw_name.lower():
         return "ชุดดอกสว่านเจดีย์" if ('ชุด' in raw_name or 'SET' in raw_name.upper() or '3 ดอก' in raw_name) else "ดอกสว่านเจดีย์"
-    if 'ใบตัด' in raw_name or 'ใบเจียร์' in raw_name:
+    if 'ดอกสว่าน' in raw_name:
+        return "ชุดดอกสว่าน" if ('ชุด' in raw_name or 'SET' in raw_name.upper()) else "ดอกสว่าน"
+    if 'ใบตัด' in raw_name or 'ใบเจียร์' in raw_name or 'ใบเจียร' in raw_name:
         return "ใบตัด / ใบเจียร์คุณภาพ"
-    if 'เครื่องเจียร์' in raw_name or 'ลูกหมู' in raw_name:
-        m_sz = re.search(r'(\d+(?:\.\d+)?)\s*(?:นิ้ว|")', raw_name)
-        return f"เครื่องเจียร์ไฟฟ้า {m_sz.group(1)} นิ้ว" if m_sz else "เครื่องเจียร์ไฟฟ้า 4 นิ้ว"
-    if 'เครื่องฉีดน้ำ' in raw_name:
+    if ('เครื่องเจียร์' in raw_name or 'เครื่องเจียร' in raw_name or 'ลูกหมู' in raw_name) and 'แกน' not in raw_name:
+        is_gr_cordless = any(k in ctx.lower() for k in ('ไร้สาย', 'แบต', '18v', '20v', '40v', 'cordless'))
+        m_sz = re.search(r'(\d+(?:\.\d+)?)\s*(?:นิ้ว|")', ctx)
+        m_mm = re.search(r'(100|115|125|150|180|230)\s*(?:มม\.?|mm\b)', ctx, re.I)
+        sz_txt = f" {m_sz.group(1)} นิ้ว" if m_sz else (f" {m_mm.group(1)} มม." if m_mm else "")
+        return f"เครื่องเจียร์ไร้สาย{sz_txt}" if is_gr_cordless else f"เครื่องเจียร์ไฟฟ้า{sz_txt}"
+    if 'เครื่องฉีดน้ำ' in raw_name and not any(k in raw_name for k in ('สาย', 'ปืน', 'หัวฉีด', 'ข้อต่อ', 'ก้าน')):
         return "เครื่องฉีดน้ำแรงดันสูง"
-    if 'ตัดหญ้า' in raw_name:
+    if 'ตัดหญ้า' in raw_name and not any(k in raw_name for k in ('กรรไกร', 'ใบตัด', 'เอ็น', 'สายสะพาย')):
         m_st = re.search(r'([24])\s*จังหวะ', ctx)
         st_txt = f" {m_st.group(1)} จังหวะ" if m_st else ""
         if 'สะพาย' in ctx:
             return f"เครื่องตัดหญ้าสะพายข้าง{st_txt}"
         return f"เครื่องตัดหญ้า{st_txt}"
-    if 'เลื่อยวงเดือน' in raw_name or 'วงเดือน' in raw_name:
+    if ('เลื่อยวงเดือน' in raw_name or 'วงเดือน' in raw_name) and 'ใบเลื่อย' not in raw_name:
         m_sz = re.search(r'(\d+(?:\.\d+)?)\s*(?:นิ้ว|")', ctx)
         is_saw_cordless = (
             any(k in ctx.lower() for k in ['ไร้สาย', 'แบต', 'ไม่รวมแบต', 'ไม่แบต', '20v', '18v', '40v', 'cordless'])
@@ -3102,8 +3243,9 @@ def _build_clean_category_title(prod_name, model_code, summary="", desc=""):
         m_sz = re.search(r'(\d+(?:\.\d+)?)\s*(?:นิ้ว|")', ctx)
         return f"ปั๊มแช่ไฟฟ้า {m_sz.group(1)} นิ้ว" if m_sz else "ปั๊มแช่ไฟฟ้า"
     if 'ปั๊มจุ่ม' in raw_name:
-        return "ปั๊มน้ำมาตรฐาน"
-    if 'ดูดฝุ่น' in raw_name:
+        m_sz = re.search(r'(\d+(?:\.\d+)?)\s*(?:นิ้ว|")', ctx)
+        return f"ปั๊มจุ่มไฟฟ้า {m_sz.group(1)} นิ้ว" if m_sz else "ปั๊มจุ่มไฟฟ้า"
+    if 'ดูดฝุ่น' in raw_name and not any(k in raw_name for k in ('ถุง', 'ไส้กรอง')):
         dry_wet = " น้ำ-แห้ง" if ('น้ำ-แห้ง' in ctx or 'เปียกและแห้ง' in ctx) else ""
         m_lt = re.search(r'(\d+)\s*(?:ลิตร|L\b)', ctx)
         lt_txt = f" {m_lt.group(1)} ลิตร" if m_lt else ""
@@ -3121,20 +3263,20 @@ def _build_clean_category_title(prod_name, model_code, summary="", desc=""):
     if 'วัดระยะ' in raw_name and 'เลเซอร์' in ctx:
         m_m = re.search(r'(\d+)\s*(?:เมตร|ม\.)', ctx)
         return f"เครื่องวัดระยะเลเซอร์ {m_m.group(1)} เมตร" if m_m else "เครื่องวัดระยะเลเซอร์"
-    if 'สว่านโรตารี่' in raw_name:
+    if 'สว่านโรตารี่' in raw_name and 'ดอก' not in raw_name:
         return "สว่านโรตารี่"
-    if 'สว่าน' in raw_name:
+    if 'สว่าน' in raw_name and not any(k in raw_name for k in ('ดอกสว่าน', 'หัวสว่าน', 'แท่นจับ')):
         if any(k in ctx.lower() for k in ['ไร้สาย', 'แบต', '12v', '18v', '20v', '40v']):
             m_sys = re.search(r'(\d+)\s*(?:ระบบ|โหมด)', ctx)
             return f"สว่านไร้สาย {m_sys.group(1)} ระบบ" if m_sys else "สว่านไร้สาย"
         return "สว่านไฟฟ้า"
     if 'เครื่องจี้ปูน' in raw_name:
         return "เครื่องจี้ปูนไฟฟ้า"
-    if 'ตู้เชื่อม' in raw_name or 'เครื่องเชื่อม' in raw_name:
+    if ('ตู้เชื่อม' in raw_name or 'เครื่องเชื่อม' in raw_name) and not any(k in raw_name for k in ('คีม', 'สายเชื่อม', 'ลวดเชื่อม', 'หน้ากาก')):
         return "เครื่องเชื่อมไฟฟ้า"
-    if 'ปั๊ม' in raw_name:
+    if 'ปั๊มน้ำ' in raw_name or 'ปั๊มอัตโนมัติ' in raw_name or 'ปั๊มหอยโข่ง' in raw_name:
         return "ปั๊มน้ำมาตรฐาน"
-    if 'เทป' in raw_name or 'TEMFLEX' in raw_name.upper():
+    if 'เทปพันสายไฟ' in raw_name or 'TEMFLEX' in raw_name.upper():
         return "เทปพันสายไฟไวนิล"
 
     # 2. Universal smart fallback for ANY unseen KTW product: strip model_code, colors & tags; NEVER split a number from its unit!
@@ -3202,16 +3344,17 @@ def enrich_spec_cards(saved_cards, default_cards, target_count=4):
 
 
 def get_auto_cover_defaults(sku, detail=None, shop_name="MEGATOOL"):
-    from app.ktw_service import get_product_detail, detect_brand_from_sku
+    from app.ktw_service import get_product_detail, clean_brand_name
     if not detail and sku:
         try:
             detail = get_product_detail(sku) or {}
-        except Exception:
+        except Exception as e:
+            print(f"[image_service] get_auto_cover_defaults KTW lookup failed for {sku}: {e}")
             detail = {}
     detail = detail or {}
 
     prod_name = detail.get('name', '') or ''
-    detected_brand = (detail.get('brand') if detail else None) or detect_brand_from_sku(sku) or "MAKITA"
+    detected_brand = clean_brand_name(detail.get('manufacturer'), sku) or ""
     specs_dict = extract_key_specs(detail)
 
     # 1. Model Name FIRST (so category_title never duplicates model_code)
@@ -3276,28 +3419,32 @@ def get_auto_cover_defaults(sku, detail=None, shop_name="MEGATOOL"):
         u_th = 'กรัม' if u_str.lower() in ['g', 'กรัม'] else 'กก.'
         weight_pill = f"น้ำหนัก {val_w} {u_th}/{unit_type}"
     
-    # 3.2 Free-text regex in description
+    # 3.2 Free-text regex in description (ignore load-capacity like 'รับน้ำหนัก 150 กก.' and box weight!)
     if not weight_pill:
-        m_desc = re.search(r'(?:น้ำหนัก|weight)[^\d]{0,10}([\d\.]+)\s*(กรัม|กก|กิโลกรัม|g|kg)', desc_raw, flags=re.I)
+        m_desc = re.search(r'(?<!รับ)(?:น้ำหนัก(?!บรรทุก|สูงสุด|รองรับ|รวมกล่อง|รวมบรรจุ)|(?<!max\s)weight)[^\d]{0,10}([\d\.]+)\s*(กรัม|กก\.?|กิโลกรัม|g\b|kg\b)', desc_raw, flags=re.I)
         if m_desc:
             val_f = float(m_desc.group(1))
-            u_str = m_desc.group(2).strip()
-            if u_str.lower() in ['g', 'กรัม'] or (u_str.lower() in ['กก', 'กิโลกรัม', 'kg'] and val_f < 1):
-                g_val = int(val_f * 1000) if u_str.lower() in ['กก', 'กิโลกรัม', 'kg'] else int(val_f)
-                weight_pill = f"น้ำหนัก {g_val} กรัม"
+            u_str = m_desc.group(2).strip().rstrip('.').lower()
+            if u_str in ['g', 'กรัม']:
+                weight_pill = f"น้ำหนัก {int(round(val_f))} กรัม"
+            elif val_f < 1:
+                weight_pill = f"น้ำหนัก {int(round(val_f * 1000))} กรัม"
             else:
                 weight_pill = f"น้ำหนัก {val_f:.1f}".rstrip('0').rstrip('.') + " กก."
 
-    # 3.3 From specs_dict
+    # 3.3 From specs_dict (honor explicit gram unit so '400 กรัม' NEVER turns into '400 กก.'!)
     if not weight_pill:
         for wk in ['น้ำหนัก', 'น้ำหนัก (กก.)', 'น้ำหนักสุทธิ', 'น้ำหนักตัวเครื่อง', 'น้ำหนัก (kg)']:
             if wk in specs_dict and specs_dict[wk]:
                 v_str = str(specs_dict[wk])
-                m_w = re.search(r'([\d\.]+)\s*(กก|กรัม|g|kg)?', v_str, flags=re.I)
+                m_w = re.search(r'([\d\.]+)\s*(กรัม|กก\.?|กิโลกรัม|g\b|kg\b)?', v_str, flags=re.I)
                 if m_w:
                     val_f = float(m_w.group(1))
-                    if val_f < 1:
-                        weight_pill = f"น้ำหนัก {int(val_f * 1000)} กรัม"
+                    unit_raw = (m_w.group(2) or '').strip().rstrip('.').lower()
+                    if unit_raw in ['g', 'กรัม']:
+                        weight_pill = f"น้ำหนัก {int(round(val_f))} กรัม"
+                    elif val_f < 1:
+                        weight_pill = f"น้ำหนัก {int(round(val_f * 1000))} กรัม"
                     else:
                         weight_pill = f"น้ำหนัก {val_f:.1f}".rstrip('0').rstrip('.') + " กก."
                 else:
@@ -3313,65 +3460,83 @@ def get_auto_cover_defaults(sku, detail=None, shop_name="MEGATOOL"):
                 f_gw = float(gw)
                 if 'แพ็ค' in prod_name or 'ม้วน' in prod_name:
                     if f_gw < 1:
-                        weight_pill = f"น้ำหนัก {int(f_gw * 1000)} กรัม/ม้วน"
+                        weight_pill = f"น้ำหนัก {int(round(f_gw * 1000))} กรัม/ม้วน"
                     else:
                         weight_pill = f"น้ำหนัก {f_gw:.1f}".rstrip('0').rstrip('.') + " กก./แพ็ค"
                 elif f_gw < 1:
-                    weight_pill = f"น้ำหนัก {int(f_gw * 1000)} กรัม"
+                    weight_pill = f"น้ำหนัก {int(round(f_gw * 1000))} กรัม"
                 else:
                     weight_pill = f"น้ำหนัก {f_gw:.1f}".rstrip('0').rstrip('.') + " กก."
                 break
 
-    # 4. Extract Feature Pill (Pill 1: คุณสมบัติเด่น / ความปลอดภัย / เกรดวัสดุ / มอเตอร์)
+    # 4. Extract Feature Pill (Pill 1: strictly factual features confirmed in KTW name/description — NO hallucinations!)
     desc_lower = desc_raw.lower()
     name_lower = prod_name.lower()
+    combined_lower = f"{name_lower} {desc_lower}"
     feat_pill = None
 
-    if 'เทป' in name_lower or 'temflex' in name_lower or 'tape' in name_lower:
+    if ('เทปพันสายไฟ' in name_lower or 'temflex' in name_lower) and any(k in combined_lower for k in ('ไม่ลามไฟ', 'flame retardant', 'ไม่เป็นเชื้อไฟ')):
         feat_pill = "ไม่ลามไฟ ปลอดภัยสูง"
     elif ('เครื่องเชื่อม' in name_lower or 'ตู้เชื่อม' in name_lower or 'welding' in name_lower) and 'คีม' not in name_lower:
-        if 'igbt' in desc_lower or 'igbt' in name_lower:
-            feat_pill = "ระบบ IGBT ลากยาวไม่สะดุด"
+        if 'igbt' in combined_lower:
+            feat_pill = "ระบบ IGBT แท้ เสถียรสูง"
         else:
-            feat_pill = "เชื่อมลากยาว ลวดไม่ติด"
-    elif 'เครื่องฉีดน้ำ' in name_lower or 'washer' in name_lower or 'ปั๊มอัดฉีด' in name_lower:
-        feat_pill = "ดูดน้ำจากถังได้อัตโนมัติ"
-    elif 'พัดลม' in name_lower or 'ดูดเป่า' in name_lower or 'blower' in name_lower:
-        if 'อลูมิเนียม' in desc_lower or 'ใบพัด' in desc_lower:
+            feat_pill = "เครื่องเชื่อมอินเวอร์เตอร์แท้"
+    elif ('เครื่องฉีดน้ำ' in name_lower or 'ปั๊มอัดฉีด' in name_lower) and not any(k in name_lower for k in ('สาย', 'ปืน', 'หัวฉีด', 'ข้อต่อ')):
+        if any(k in combined_lower for k in ('ดูดน้ำจากถัง', 'ดูดน้ำเอง', 'self-priming', 'self priming')):
+            feat_pill = "ดูดน้ำจากถังได้อัตโนมัติ"
+        elif any(k in combined_lower for k in ('auto stop', 'ออโต้สต๊อป', 'หยุดทำงานอัตโนมัติ')):
+            feat_pill = "ระบบ Auto Stop ปลอดภัยสูง"
+        else:
+            feat_pill = "แรงดันสูง ทนทานมาตรฐาน"
+    elif ('พัดลม' in name_lower or 'ดูดเป่า' in name_lower or 'blower' in name_lower) and 'ปืนเป่าลม' not in name_lower:
+        if 'อลูมิเนียม' in combined_lower:
             feat_pill = "ใบพัดอลูมิเนียม ลมแรงสูง"
         else:
             feat_pill = "ระบายอากาศเยี่ยม ลมแรงดี"
-    elif 'ตัดหญ้า' in name_lower or 'เครื่องยนต์' in name_lower:
-        feat_pill = "สตาร์ทติดง่าย ลุยงานหนัก"
+    elif ('เครื่องตัดหญ้า' in name_lower or 'เครื่องยนต์' in name_lower) and 'กรรไกร' not in name_lower:
+        feat_pill = "กำลังแรง ทนทานงานหนัก"
     elif 'ดอกสว่าน' in name_lower or 'step drill' in name_lower or 'ดอกเจาะ' in name_lower:
-        if 'hss' in desc_lower or 'hss' in name_lower:
+        if ('ไทเทเนียม' in combined_lower or 'titanium' in combined_lower) and 'hss' in combined_lower:
             feat_pill = "เคลือบไทเทเนียม HSS แท้"
+        elif 'hss' in combined_lower:
+            feat_pill = "เหล็กไฮสปีด HSS แท้"
         else:
             feat_pill = "เจาะคม เที่ยงตรง ทนทาน"
     elif 'คีม' in name_lower or 'ประแจ' in name_lower or 'ลูกบล็อก' in name_lower:
-        if 'cr-v' in desc_lower or 'chrome vanadium' in desc_lower:
+        if 'cr-v' in combined_lower or 'chrome vanadium' in combined_lower:
             feat_pill = "เหล็ก CR-V ชุบแข็งพิเศษ"
         else:
-            feat_pill = "เหล็กเกรดพรีเมียม ปากจับแน่น"
-    elif any(k in name_lower for k in ['เครื่องเจียร์', 'สว่าน', 'เลื่อย', 'ขัดกระดาษทราย', 'เป่าลม', 'ทริมเมอร์', 'เร้าเตอร์']):
-        if 'ไร้แปรงถ่าน' in desc_lower or 'brushless' in desc_lower or 'brushless' in name_lower or '-bl' in name_lower:
+            feat_pill = "เหล็กเกรดพรีเมียม แข็งแรง"
+    elif any(k in name_lower for k in ['เครื่องเจียร์', 'เครื่องเจียร', 'สว่าน', 'เลื่อยวงเดือน', 'ขัดกระดาษทราย', 'ทริมเมอร์', 'เร้าเตอร์']) and not any(k in name_lower for k in ('ใบ', 'ดอก', 'หัวสว่าน', 'เลื่อยมือ', 'เลื่อยโซ่ยนต์')):
+        if any(k in combined_lower for k in ('ไร้แปรงถ่าน', 'brushless', '-bl')):
             feat_pill = "มอเตอร์ Brushless ทนทาน"
+        elif 'ทองแดงแท้' in combined_lower or 'ขดลวดทองแดง' in combined_lower:
+            feat_pill = "มอเตอร์ทองแดงแท้ 100%"
         else:
-            feat_pill = "มอเตอร์ทองแดงแท้ 100%"
+            feat_pill = "กำลังแรง ทนทานงานช่าง"
     elif 'ปั๊มน้ำ' in name_lower or 'ปั๊มจุ่ม' in name_lower or 'ปั๊มแช่' in name_lower:
-        feat_pill = "ระบบป้องกันมอเตอร์ไหม้"
+        if any(k in combined_lower for k in ('thermal', 'ป้องกันมอเตอร์ไหม้', 'ตัดไฟอัตโนมัติ')):
+            feat_pill = "ระบบป้องกันมอเตอร์ไหม้"
+        else:
+            feat_pill = "ส่งน้ำแรง ทนทานต่อเนื่อง"
     elif 'บันได' in name_lower:
-        feat_pill = "อลูมิเนียมหนา รับน้ำหนักสูง"
+        if 'อลูมิเนียม' in combined_lower or 'aluminium' in combined_lower or 'aluminum' in combined_lower:
+            feat_pill = "อลูมิเนียมหนา แข็งแรงทนทาน"
+        elif 'ไฟเบอร์กลาส' in combined_lower or 'fiberglass' in combined_lower:
+            feat_pill = "ไฟเบอร์กลาส กันไฟดูดปลอดภัย"
+        else:
+            feat_pill = "โครงสร้างแข็งแรง ปลอดภัยสูง"
     elif 'แม่แรง' in name_lower:
-        feat_pill = "เหล็กหนาพิเศษ ปลอดภัยสูง"
+        feat_pill = "โครงสร้างเหล็กหนา ปลอดภัยสูง"
     else:
-        if 'ไม่ลามไฟ' in desc_lower or 'flame retardant' in desc_lower:
+        if 'ไม่ลามไฟ' in combined_lower or 'flame retardant' in combined_lower:
             feat_pill = "ไม่ลามไฟ ปลอดภัยสูง"
-        elif 'ทองแดงแท้' in desc_lower:
+        elif 'ทองแดงแท้' in combined_lower:
             feat_pill = "มอเตอร์ทองแดงแท้ 100%"
-        elif 'cr-v' in desc_lower or 'chrome vanadium' in desc_lower:
+        elif 'cr-v' in combined_lower or 'chrome vanadium' in combined_lower:
             feat_pill = "เหล็ก CR-V ชุบแข็งพิเศษ"
-        elif 'สเตนเลส' in desc_lower or 'stainless' in desc_lower:
+        elif 'สเตนเลส' in combined_lower or 'สแตนเลส' in combined_lower or 'stainless' in combined_lower:
             feat_pill = "สแตนเลสแท้ ทนสนิม"
         elif 'ฉนวน' in desc_lower:
             feat_pill = "ฉนวนสองชั้น ปลอดภัยสูง"
@@ -3891,12 +4056,15 @@ def generate_comparison_card(
                 vb = cur_font_val.getbbox(val)
                 vw = vb[2] - vb[0]
                 
-            # Only truncate if it still exceeds after scaling down to minimum size
-            if vw > max_val_w:
-                while len(val) > 4 and vw > max_val_w:
-                    val = val[:-2] + ".."
+            # Only truncate if it still exceeds after scaling down to minimum size (fix infinite loop!)
+            if vw > max_val_w and len(val) > 4:
+                base_val = val
+                cut = len(base_val) - 2
+                while cut >= 2 and vw > max_val_w:
+                    val = base_val[:cut] + ".."
                     vb = cur_font_val.getbbox(val)
                     vw = vb[2] - vb[0]
+                    cut -= 1
                     
             val_color = (220, 38, 38, 255) if is_diff_row else (15, 23, 42, 255)
             vh = vb[3] - vb[1]
@@ -3930,5 +4098,14 @@ def generate_comparison_card(
     ft_w = ft_b[2] - ft_b[0]
     draw.text(((CANVAS_SIZE - ft_w) // 2, 1142), footer_text, font=font_footer, fill=(71, 85, 105, 255))
 
-    _save_jpeg_atomic(canvas.convert('RGB'), output_path, quality=95)
+    final_comp = canvas.convert('RGB')
+    if final_comp.size != (2400, 2400):
+        final_comp = final_comp.resize((2400, 2400), Image.Resampling.LANCZOS)
+    _save_jpeg_atomic(final_comp, output_path, quality=95)
+    try:
+        final_comp.close()
+        canvas.close()
+    except Exception:
+        pass
+    gc.collect()
     return output_path

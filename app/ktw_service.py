@@ -1,7 +1,13 @@
 import os
-import requests
+import re
+import time
 import json
+import threading
 import urllib.parse
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import requests
+from requests.adapters import HTTPAdapter
 
 AUTH_URL = "https://shop.ktw.co.th/authorizationserver/oauth/token"
 Z053_0075_EXTRA_IMAGES = [
@@ -49,11 +55,6 @@ DEALER_MASTER_COSTS = {
     "P171-RANGER120": {"cost": 2150.0, "suggested": 3061.0, "base_ktw": 2983.2},
     "P171-COMMANDO135N": {"cost": 2925.0, "suggested": 4149.0, "base_ktw": 4056.8}
 }
-
-import time
-import threading
-from concurrent.futures import ThreadPoolExecutor
-from requests.adapters import HTTPAdapter
 
 _HTTP_SESSION = requests.Session()
 _adapter = HTTPAdapter(pool_connections=25, pool_maxsize=25)
@@ -137,14 +138,18 @@ def is_spare_part(item):
 
     return False
 
-_BESTSELLER_CACHE = {}
+_BESTSELLER_CACHE = OrderedDict()
 _BESTSELLER_CACHE_EXPIRY = {}
+_BESTSELLER_CACHE_LOCK = threading.Lock()
+_BESTSELLER_MAX_ENTRIES = 20
 
 def _get_bestsellers_all(final_query, exclude_spare_parts, in_stock_only):
     cache_key = f"{final_query}_{exclude_spare_parts}_{in_stock_only}"
     now = time.time()
-    if cache_key in _BESTSELLER_CACHE and now < _BESTSELLER_CACHE_EXPIRY.get(cache_key, 0):
-        return _BESTSELLER_CACHE[cache_key]
+    with _BESTSELLER_CACHE_LOCK:
+        if cache_key in _BESTSELLER_CACHE and now < _BESTSELLER_CACHE_EXPIRY.get(cache_key, 0):
+            _BESTSELLER_CACHE.move_to_end(cache_key)
+            return _BESTSELLER_CACHE[cache_key]
 
     get_token()
 
@@ -177,16 +182,18 @@ def _get_bestsellers_all(final_query, exclude_spare_parts, in_stock_only):
     for item in raw_items:
         if exclude_spare_parts and is_spare_part(item):
             continue
-        stock_qty = item.get('stock', {}).get('stockLevel', 0) or 0
-        stock_status = item.get('stock', {}).get('stockLevelStatus', '')
+        stock_obj = item.get('stock') if isinstance(item.get('stock'), dict) else {}
+        stock_qty = stock_obj.get('stockLevel', 0) or 0
+        stock_status = stock_obj.get('stockLevelStatus', '') or ''
         if in_stock_only:
             if stock_qty <= 0 or stock_status == 'outOfStock':
                 continue
 
         p_code = item.get('code')
         p_name = item.get('name', p_code)
-        p_price = item.get('price', {}).get('value', 0)
-        p_was_price = item.get('price', {}).get('wasPrice', p_price)
+        price_obj = item.get('price') if isinstance(item.get('price'), dict) else {}
+        p_price = price_obj.get('value', 0) or 0
+        p_was_price = price_obj.get('wasPrice', p_price) or p_price
         
         # Dealer wholesale override
         if p_code and p_code.upper() in DEALER_MASTER_COSTS:
@@ -206,6 +213,7 @@ def _get_bestsellers_all(final_query, exclude_spare_parts, in_stock_only):
         if all_imgs:
             raw_img = all_imgs[0]
                 
+        store_obj = stock_obj.get('storestock') if isinstance(stock_obj.get('storestock'), dict) else {}
         products.append({
             "sku": p_code,
             "name": p_name,
@@ -215,25 +223,53 @@ def _get_bestsellers_all(final_query, exclude_spare_parts, in_stock_only):
             "all_images": all_imgs,
             "brand": clean_brand_name(item.get('manufacturer'), p_code),
             "is_spare_part": is_spare_part(item),
-            "stock": item.get('stock', {}).get('stockLevel', 0),
-            "stock_status": item.get('stock', {}).get('stockLevelStatus', 'outOfStock'),
-            "store_name": item.get('stock', {}).get('storestock', {}).get('storeName', 'คลังหลัก'),
+            "stock": stock_qty,
+            "stock_status": stock_status or 'outOfStock',
+            "store_name": store_obj.get('storeName', 'คลังหลัก'),
             "ktw_url": f"https://shop.ktw.co.th/p/{p_code}"
         })
 
     if products:
-        _BESTSELLER_CACHE[cache_key] = products
-        _BESTSELLER_CACHE_EXPIRY[cache_key] = now + 900
+        with _BESTSELLER_CACHE_LOCK:
+            _BESTSELLER_CACHE[cache_key] = products
+            _BESTSELLER_CACHE_EXPIRY[cache_key] = now + 900
+            _BESTSELLER_CACHE.move_to_end(cache_key)
+            while len(_BESTSELLER_CACHE) > _BESTSELLER_MAX_ENTRIES:
+                old_k, _ = _BESTSELLER_CACHE.popitem(last=False)
+                _BESTSELLER_CACHE_EXPIRY.pop(old_k, None)
     return products
 
-_PRICE_CACHE = {}
+_PRICE_CACHE = OrderedDict()
 _PRICE_CACHE_EXPIRY = {}
+_PRICE_CACHE_LOCK = threading.Lock()
 _PRICE_TTL_SECONDS = 3600  # 1 hour cache for verified KTW dealer prices
+_PRICE_MAX_ENTRIES = 400
+
+
+def _set_price_cache(sku_up: str, val: float, was: float):
+    with _PRICE_CACHE_LOCK:
+        _PRICE_CACHE[sku_up] = (val, was)
+        _PRICE_CACHE_EXPIRY[sku_up] = time.time() + _PRICE_TTL_SECONDS
+        _PRICE_CACHE.move_to_end(sku_up)
+        while len(_PRICE_CACHE) > _PRICE_MAX_ENTRIES:
+            old_k, _ = _PRICE_CACHE.popitem(last=False)
+            _PRICE_CACHE_EXPIRY.pop(old_k, None)
+
+
+def _get_price_cache(sku_up: str):
+    now = time.time()
+    with _PRICE_CACHE_LOCK:
+        if sku_up in _PRICE_CACHE and now < _PRICE_CACHE_EXPIRY.get(sku_up, 0):
+            _PRICE_CACHE.move_to_end(sku_up)
+            return _PRICE_CACHE[sku_up]
+        if sku_up in _PRICE_CACHE:
+            _PRICE_CACHE.pop(sku_up, None)
+            _PRICE_CACHE_EXPIRY.pop(sku_up, None)
+    return None
 
 
 def _backfill_missing_prices(products):
     """When KTW /products/search omits price, backfill real dealer prices gently from /products/{sku}?fields=FULL with 1h price cache."""
-    now = time.time()
     need_fetch = []
     for p in (products or []):
         sku = (p.get("sku") or "").strip()
@@ -242,8 +278,9 @@ def _backfill_missing_prices(products):
         if p.get("cost_price") and float(p.get("cost_price") or 0) > 0:
             continue
         up = sku.upper()
-        if up in _PRICE_CACHE and now < _PRICE_CACHE_EXPIRY.get(up, 0):
-            c_val, w_val = _PRICE_CACHE[up]
+        cached_pr = _get_price_cache(up)
+        if cached_pr is not None:
+            c_val, w_val = cached_pr
             p["cost_price"] = c_val
             p["was_price"] = w_val
             continue
@@ -263,8 +300,7 @@ def _backfill_missing_prices(products):
     was0 = float(first_pr.get("wasPrice") or val0)
     need_fetch[0]["cost_price"] = val0
     need_fetch[0]["was_price"] = was0
-    _PRICE_CACHE[need_fetch[0]["sku"].upper()] = (val0, was0)
-    _PRICE_CACHE_EXPIRY[need_fetch[0]["sku"].upper()] = time.time() + _PRICE_TTL_SECONDS
+    _set_price_cache(need_fetch[0]["sku"].upper(), val0, was0)
 
     rest = need_fetch[1:]
     if not rest:
@@ -280,8 +316,7 @@ def _backfill_missing_prices(products):
                 was = float(pr.get("wasPrice") or val)
                 prod_item["cost_price"] = val
                 prod_item["was_price"] = was
-                _PRICE_CACHE[sku.upper()] = (val, was)
-                _PRICE_CACHE_EXPIRY[sku.upper()] = time.time() + _PRICE_TTL_SECONDS
+                _set_price_cache(sku.upper(), val, was)
 
     with ThreadPoolExecutor(max_workers=2) as ex:
         list(ex.map(_fetch_one, rest))
@@ -356,16 +391,18 @@ def search_products(query="*", brand=None, in_stock_only=False, exclude_spare_pa
                     continue
 
                 # 2. Strict In-stock filter
-                stock_qty = item.get('stock', {}).get('stockLevel', 0) or 0
-                stock_status = item.get('stock', {}).get('stockLevelStatus', '')
+                stock_obj = item.get('stock') if isinstance(item.get('stock'), dict) else {}
+                stock_qty = stock_obj.get('stockLevel', 0) or 0
+                stock_status = stock_obj.get('stockLevelStatus', '') or ''
                 if in_stock_only:
                     if stock_qty <= 0 or stock_status == 'outOfStock':
                         continue
 
                 p_code = item.get('code')
                 p_name = item.get('name', p_code)
-                p_price = item.get('price', {}).get('value', 0)
-                p_was_price = item.get('price', {}).get('wasPrice', p_price)
+                price_obj = item.get('price') if isinstance(item.get('price'), dict) else {}
+                p_price = price_obj.get('value', 0) or 0
+                p_was_price = price_obj.get('wasPrice', p_price) or p_price
 
                 # Dealer wholesale override
                 if p_code and p_code.upper() in DEALER_MASTER_COSTS:
@@ -386,6 +423,7 @@ def search_products(query="*", brand=None, in_stock_only=False, exclude_spare_pa
                 if all_imgs:
                     raw_img = all_imgs[0]
                         
+                store_obj = stock_obj.get('storestock') if isinstance(stock_obj.get('storestock'), dict) else {}
                 products.append({
                     "sku": p_code,
                     "name": p_name,
@@ -395,9 +433,9 @@ def search_products(query="*", brand=None, in_stock_only=False, exclude_spare_pa
                     "all_images": all_imgs,
                     "brand": clean_brand_name(item.get('manufacturer'), p_code),
                     "is_spare_part": is_spare_part(item),
-                    "stock": item.get('stock', {}).get('stockLevel', 0),
-                    "stock_status": item.get('stock', {}).get('stockLevelStatus', 'outOfStock'),
-                    "store_name": item.get('stock', {}).get('storestock', {}).get('storeName', 'คลังหลัก'),
+                    "stock": stock_qty,
+                    "stock_status": stock_status or 'outOfStock',
+                    "store_name": store_obj.get('storeName', 'คลังหลัก'),
                     "ktw_url": f"https://shop.ktw.co.th/p/{p_code}"
                 })
                 if len(products) >= page_size:
@@ -525,10 +563,25 @@ def extract_product_images(detail):
     sorted_items = sorted(candidates.values(), key=sort_key)
     return [x['url'] for x in sorted_items]
 
-_DETAIL_CACHE = {}
+_DETAIL_CACHE = OrderedDict()
 _DETAIL_CACHE_EXPIRY = {}
 _DETAIL_CACHE_LOCK = threading.Lock()
 _DETAIL_TTL_SECONDS = 600  # 10 minutes fast cache
+_DETAIL_MAX_ENTRIES = 150
+
+
+def get_cached_product_detail(sku):
+    """Returns cached KTW product detail without making any network call."""
+    if not sku:
+        return None
+    cache_key = f"{str(sku).strip().upper()}_False"
+    now = time.time()
+    with _DETAIL_CACHE_LOCK:
+        if cache_key in _DETAIL_CACHE and now < _DETAIL_CACHE_EXPIRY.get(cache_key, 0):
+            _DETAIL_CACHE.move_to_end(cache_key)
+            return _DETAIL_CACHE[cache_key]
+    return None
+
 
 def get_product_detail(sku, is_subfetch=False, force_refresh=False):
     if not sku:
@@ -538,10 +591,11 @@ def get_product_detail(sku, is_subfetch=False, force_refresh=False):
     if not force_refresh:
         with _DETAIL_CACHE_LOCK:
             if cache_key in _DETAIL_CACHE and now < _DETAIL_CACHE_EXPIRY.get(cache_key, 0):
+                _DETAIL_CACHE.move_to_end(cache_key)
                 return _DETAIL_CACHE[cache_key]
 
     headers = get_headers()
-    url = f"{API_BASE}/products/{sku}?fields=FULL"
+    url = f"{API_BASE}/products/{urllib.parse.quote(str(sku).strip())}?fields=FULL"
     try:
         r = _HTTP_SESSION.get(url, headers=headers, timeout=15)
         if r.status_code == 401:
@@ -575,7 +629,9 @@ def get_product_detail(sku, is_subfetch=False, force_refresh=False):
             # 1. 10 rolls @ 10 THB/roll -> cost is 100 THB/pack (10x10)
             # 2. Merge images with Z053-0075
             if sku.upper() == "Z053-0073":
-                if "price" in data:
+                if not isinstance(data.get("price"), dict):
+                    data["price"] = {"currencyIso": "THB", "value": 100.0, "wasPrice": 100.0}
+                else:
                     data["price"]["value"] = 100.0
                     data["price"]["wasPrice"] = 100.0
                 if not is_subfetch:
@@ -599,12 +655,15 @@ def get_product_detail(sku, is_subfetch=False, force_refresh=False):
             if has_valid_price:
                 pv = float(data["price"]["value"])
                 pw = float(data["price"].get("wasPrice") or pv)
-                _PRICE_CACHE[sku.upper()] = (pv, pw)
-                _PRICE_CACHE_EXPIRY[sku.upper()] = time.time() + _PRICE_TTL_SECONDS
+                _set_price_cache(sku.upper(), pv, pw)
             with _DETAIL_CACHE_LOCK:
                 _DETAIL_CACHE[cache_key] = data
                 # Short TTL (15s) if KTW temporarily omitted price so next load retries cleanly
                 _DETAIL_CACHE_EXPIRY[cache_key] = time.time() + (_DETAIL_TTL_SECONDS if has_valid_price else 15)
+                _DETAIL_CACHE.move_to_end(cache_key)
+                while len(_DETAIL_CACHE) > _DETAIL_MAX_ENTRIES:
+                    old_k, _ = _DETAIL_CACHE.popitem(last=False)
+                    _DETAIL_CACHE_EXPIRY.pop(old_k, None)
             return data
     except Exception as e:
         print(f"Error fetching detail {sku}:", e)
@@ -626,8 +685,6 @@ def prefetch_product_details(skus, force_refresh=False):
                 results[s] = None
     return results
 
-import re
-
 def clean_brand_name(manufacturer_str, sku=""):
     """
     Extracts authentic brand name directly from KTW manufacturer field.
@@ -636,32 +693,38 @@ def clean_brand_name(manufacturer_str, sku=""):
          'MAKITA/มากีต้า' -> 'MAKITA'
     """
     if manufacturer_str:
-        eng_part = manufacturer_str.split('/')[0].strip()
+        eng_part = str(manufacturer_str).split('/')[0].strip()
         clean = re.sub(r'\(.*?\)', '', eng_part).strip().upper()
         if clean:
             return clean
 
     # Heuristic fallback if manufacturer is not provided in response
-    sku_u = (sku or "").upper()
+    sku_u = (sku or "").strip().upper()
+    if sku_u.startswith("PARENT_"):
+        sku_u = sku_u[7:]
+    if sku_u.startswith(('KT-J', 'J0')):
+        return 'JASIC'
+    if sku_u.startswith(('DC-', 'D0')):
+        return 'DONG CHENG'
     if sku_u.startswith('Z'):
         return '3M'
     elif sku_u.startswith('P'):
         return 'POLO'
-    elif sku_u.startswith('M'):
+    elif sku_u.startswith(('M011-', 'M316-', 'MT-', 'MK-', 'M')):
         return 'MAKITA'
     elif sku_u.startswith('K'):
         return 'KARCHER'
     elif sku_u.startswith('I'):
         return 'INGCO'
     elif sku_u.startswith('D'):
-        return 'DONGCHENG'
+        return 'DONG CHENG'
     elif sku_u.startswith('F'):
         return 'FORCE'
     elif sku_u.startswith('N'):
         return 'NACHI'
     elif sku_u.startswith('V'):
         return 'VALU'
-    return 'GENUINE'
+    return ''
 
 def detect_brand_from_sku(sku):
     return clean_brand_name(None, sku)

@@ -47,38 +47,41 @@ def _init_shops():
 _init_shops()
 
 def get_all_shops() -> Dict[str, dict]:
-    try:
-        if os.path.exists(SHOPS_FILE):
-            with open(SHOPS_FILE, "r", encoding="utf-8") as f:
-                shops = json.load(f)
-                if shops and isinstance(shops, dict):
-                    return shops
-    except Exception as e:
-        print("Error reading shops.json:", e)
-    return DEFAULT_SHOPS.copy()
+    from app.storage_service import get_store_lock
+    with get_store_lock("shops.json"):
+        try:
+            if os.path.exists(SHOPS_FILE):
+                with open(SHOPS_FILE, "r", encoding="utf-8") as f:
+                    shops = json.load(f)
+                    if shops and isinstance(shops, dict):
+                        return shops
+        except Exception as e:
+            print("Error reading shops.json:", e)
+    return {k: dict(v) for k, v in DEFAULT_SHOPS.items()}
 
 def get_shop(shop_id: str) -> dict:
     shops = get_all_shops()
     if shop_id in shops:
         return shops[shop_id]
-    return shops.get("shop_1", DEFAULT_SHOPS["shop_1"])
+    return shops.get("shop_1", dict(DEFAULT_SHOPS["shop_1"]))
 
 def save_shop(shop_data: dict) -> dict:
     import time
-    shop_id = shop_data.get("id")
-    if not shop_id:
-        shop_id = f"shop_{int(time.time())}"
-        shop_data["id"] = shop_id
-    shops = get_all_shops()
-    if "profit_margin" in shop_data:
-        shop_data["profit_margin"] = round(float(shop_data["profit_margin"]), 4)
-    if "fee_rate" in shop_data:
-        shop_data["fee_rate"] = round(float(shop_data["fee_rate"]), 4)
-    if "min_profit" in shop_data:
-        shop_data["min_profit"] = round(float(shop_data["min_profit"]), 2)
-    shops[shop_id] = shop_data
-    from app.storage_service import save_json_store
-    save_json_store("shops.json", shops)
+    from app.storage_service import save_json_store, get_store_lock
+    with get_store_lock("shops.json"):
+        shop_id = shop_data.get("id")
+        if not shop_id:
+            shop_id = f"shop_{int(time.time())}"
+            shop_data["id"] = shop_id
+        shops = get_all_shops()
+        if "profit_margin" in shop_data:
+            shop_data["profit_margin"] = round(float(shop_data["profit_margin"]), 4)
+        if "fee_rate" in shop_data:
+            shop_data["fee_rate"] = round(float(shop_data["fee_rate"]), 4)
+        if "min_profit" in shop_data:
+            shop_data["min_profit"] = round(float(shop_data["min_profit"]), 2)
+        shops[shop_id] = shop_data
+        save_json_store("shops.json", shops)
     return shop_data
 
 def calculate_shop_price(cost_price: float, shop_id: str = "shop_1") -> float:
@@ -97,16 +100,40 @@ def calculate_shop_price(cost_price: float, shop_id: str = "shop_1") -> float:
 
 from app.seo_service import build_shopee_seo_title
 
-def generate_shop_title(sku: str, raw_name: str, brand: str, shop_id: str = "shop_1") -> str:
+_LEGACY_DEFAULT_SUFFIXES = (
+    "",
+    "ของแท้มาตรฐานโรงงาน",
+    "ของแท้มาตรฐานโรงงาน ประกันศูนย์",
+    "พร้อมส่งทันที มีสต็อกจริง ออกใบกำกับภาษีได้",
+)
+
+def generate_shop_title(
+    sku: str,
+    raw_name: str,
+    brand: str,
+    shop_id: str = "shop_1",
+    warranty: str = "",
+    description: str = "",
+) -> str:
     shop = get_shop(shop_id)
-    suffix = shop.get("title_suffix", "")
-    # If custom user suffix is specified and not default legacy, respect it
-    if suffix and suffix not in ("ของแท้มาตรฐานโรงงาน", "ของแท้มาตรฐานโรงงาน ประกันศูนย์"):
+    suffix = (shop.get("title_suffix") or "").strip()
+    # Use unified SEO v3 formula unless user configured a genuinely custom non-default suffix
+    if suffix and suffix not in _LEGACY_DEFAULT_SUFFIXES:
         prefix_tpl = shop.get("title_prefix", "[{brand} แท้ 100%]")
-        prefix = prefix_tpl.format(brand=brand)
+        try:
+            prefix = prefix_tpl.format(brand=brand)
+        except Exception:
+            prefix = prefix_tpl
         clean_name = raw_name.replace(f"[{brand}]", "").strip()
         title = f"{prefix} {clean_name} {suffix}".strip()
         if len(title) > 120:
             title = title[:117] + "..."
         return title.strip()
-    return build_shopee_seo_title(brand, raw_name, sku, is_variation_group=False)
+    return build_shopee_seo_title(
+        brand,
+        raw_name,
+        sku,
+        is_variation_group=False,
+        warranty=warranty,
+        description=description,
+    )

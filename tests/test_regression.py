@@ -1,0 +1,904 @@
+"""
+MegaTool Shopee Web App — Automated Regression Test Suite
+=========================================================
+Covers all 7 hardened audit areas:
+  1. Single Source of Truth (titles, prices, multi-shop isolation, cart sync)
+  2. Auto-Spec Cover, Model Extraction, Thai Brand Mapping & SEO v3
+  3. Render 512MB RAM / Ephemeral Disk Self-Heal & 2400x2400 Ultra-HD CDN
+  4. Shopee Mass Upload Excel OOXML integrity & Mass Update import
+  5. Security, Auth enforcement, Path Traversal & SSRF guards
+
+SAFETY GUARANTEE:
+  Every test runs against isolated tmp_path storage and explicitly disables
+  DATABASE_URL so real shop data (Neon PostgreSQL & app/data/*.json) is NEVER touched.
+"""
+
+import io
+import json
+import os
+import re
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
+
+import openpyxl
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+from app import (
+    auth_service,
+    image_service,
+    ktw_service,
+    listed_service,
+    main as app_main,
+    seo_service,
+    shop_service,
+    shopee_service,
+    storage_service,
+    title_service,
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers & Global Isolation Fixture
+# ---------------------------------------------------------------------------
+
+def _make_sample_pil_image(size=(800, 800), color=(220, 60, 40)) -> Image.Image:
+    """Create a realistic non-uniform product-like PIL image for fast local rendering."""
+    img = Image.new("RGB", size, (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    w, h = size
+    draw.rectangle([w // 5, h // 5, w * 4 // 5, h * 4 // 5], fill=color, outline=(30, 30, 30), width=6)
+    draw.ellipse([w // 3, h // 3, w * 2 // 3, h * 2 // 3], fill=(40, 120, 210))
+    return img
+
+
+@pytest.fixture(autouse=True)
+def isolated_storage(tmp_path, monkeypatch):
+    """Redirect ALL JSON stores, covers cache, and Neon DB away from production."""
+    data_dir = tmp_path / "data"
+    covers_dir = tmp_path / "covers"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    covers_dir.mkdir(parents=True, exist_ok=True)
+
+    # Strictly disable Neon PostgreSQL during all tests
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(storage_service, "_get_db_url", lambda: "")
+    monkeypatch.setattr(storage_service, "_DB_HYDRATION_OK", True)
+    monkeypatch.setattr(storage_service, "DATA_DIR", str(data_dir))
+
+    # Redirect service-level file paths into tmp_path
+    monkeypatch.setattr(listed_service, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(listed_service, "DATA_FILE", str(data_dir / "listed_products.json"))
+    monkeypatch.setattr(shop_service, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(shop_service, "SHOPS_FILE", str(data_dir / "shops.json"))
+    monkeypatch.setattr(title_service, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(title_service, "TITLES_FILE", str(data_dir / "shopee_custom_titles.json"))
+    monkeypatch.setattr(title_service, "LISTED_FILE", str(data_dir / "listed_products.json"))
+    monkeypatch.setattr(title_service, "CART_FILE", str(data_dir / "cart.json"))
+    monkeypatch.setattr(title_service, "CUST_FILE", str(data_dir / "cover_customizations.json"))
+
+    monkeypatch.setattr(image_service, "CDN_CACHE_DB_PATH", str(data_dir / "cdn_cache.json"))
+    monkeypatch.setattr(image_service, "CDN_CACHE_PATH", str(covers_dir / "cdn_cache.json"))
+    monkeypatch.setattr(image_service, "COLLAGES_DATA_FILE", str(data_dir / "product_collages.json"))
+    monkeypatch.setattr(image_service, "_MEM_CACHE", {})
+    monkeypatch.setattr(image_service, "_CDN_DB_HYDRATED", True)
+    image_service.clear_image_caches()
+
+    monkeypatch.setattr(app_main, "SAVED_COVERS_FILE", str(data_dir / "saved_covers.json"))
+    monkeypatch.setattr(app_main, "COVERS_DIR_REAL", os.path.realpath(str(covers_dir)))
+    app_main.export_tasks.clear()
+
+    # Seed clean default shops for tests
+    shop_service._init_shops()
+
+    return {"data_dir": data_dir, "covers_dir": covers_dir}
+
+
+@pytest.fixture()
+def auth_headers():
+    token = auth_service.create_token({"email": auth_service.AUTHORIZED_EMAIL, "role": "owner"})
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture()
+def client():
+    return TestClient(app_main.app)
+
+
+# ===========================================================================
+# 1. SINGLE SOURCE OF TRUTH (Titles, Prices, Multi-Shop, Cart Refresh)
+# ===========================================================================
+
+def test_custom_title_save_and_delete_no_nameerror_and_syncs_all_stores():
+    sku = "DC-DSM21-100"
+    # Seed listed, cart, and cover_customizations
+    storage_service.save_json_store(
+        "listed_products.json",
+        {
+            "shop_1": {sku: {"sku": sku, "name": "Old Name", "shopee_title": "Old Name", "price": 1200}},
+            "shop_2": {sku: {"sku": sku, "name": "Shop2 Name", "shopee_title": "Shop2 Name", "price": 1300}},
+        },
+    )
+    storage_service.save_json_store(
+        "cart.json",
+        {
+            "shop_1": [{"sku": sku, "name": "Old Name", "shopee_title": "Old Name", "price": 1200}],
+            "shop_2": [{"sku": sku, "name": "Shop2 Name", "shopee_title": "Shop2 Name", "price": 1300}],
+        },
+    )
+    storage_service.save_json_store("cover_customizations.json", {sku: {"shopee_title": "Old Name"}})
+
+    # Save custom title for shop_1 (previously threw NameError: save_json_store not defined!)
+    ok = title_service.save_custom_shopee_title(sku, "DONG CHENG เครื่องเจียร 4 นิ้ว DSM21-100 แต่งเอง", source="manual", shop_id="shop_1")
+    assert ok is True
+    assert title_service.get_custom_shopee_title(sku, shop_id="shop_1") == "DONG CHENG เครื่องเจียร 4 นิ้ว DSM21-100 แต่งเอง"
+
+    # Verify shop_1 stores updated AND shop_2 was NOT overwritten
+    listed = storage_service.load_json_store("listed_products.json", {})
+    assert listed["shop_1"][sku]["shopee_title"] == "DONG CHENG เครื่องเจียร 4 นิ้ว DSM21-100 แต่งเอง"
+    assert listed["shop_1"][sku]["has_custom_seo_title"] is True
+    assert listed["shop_2"][sku]["shopee_title"] == "Shop2 Name"
+
+    cart = storage_service.load_json_store("cart.json", {})
+    assert cart["shop_1"][0]["shopee_title"] == "DONG CHENG เครื่องเจียร 4 นิ้ว DSM21-100 แต่งเอง"
+    assert cart["shop_2"][0]["shopee_title"] == "Shop2 Name"
+
+    # Save a distinct title for shop_2
+    assert title_service.save_custom_shopee_title(sku, "BigPower Title Shop 2", source="manual", shop_id="shop_2") is True
+    assert title_service.get_custom_shopee_title(sku, shop_id="shop_1") == "DONG CHENG เครื่องเจียร 4 นิ้ว DSM21-100 แต่งเอง"
+    assert title_service.get_custom_shopee_title(sku, shop_id="shop_2") == "BigPower Title Shop 2"
+
+    # Delete custom title for shop_1 -> returns recomputed recommended SEO title and resets has_custom_seo_title without touching shop_2
+    fallback_title = title_service.delete_custom_shopee_title(sku, shop_id="shop_1")
+    assert fallback_title and "DSM21-100" in fallback_title
+    assert title_service.get_custom_shopee_title(sku, shop_id="shop_1") is None
+    assert title_service.get_custom_shopee_title(sku, shop_id="shop_2") == "BigPower Title Shop 2"
+    listed_after = storage_service.load_json_store("listed_products.json", {})
+    assert listed_after["shop_1"][sku]["has_custom_seo_title"] is False
+
+
+def test_listed_price_update_syncs_to_cart_and_dashboard():
+    sku = "M011-M0910B"
+    listed_service.save_listed_product(
+        sku=sku,
+        shopee_url="https://shopee.co.th/product/1/100",
+        name="MAKITA M0910B",
+        brand="MAKITA",
+        cost_price=700,
+        price=1250,
+        shop_id="shop_1",
+    )
+    storage_service.save_json_store(
+        "cart.json",
+        {"shop_1": [{"sku": sku, "name": "MAKITA M0910B", "price": 1250, "cost_price": 700}]},
+    )
+
+    updated = listed_service.update_listed_product_price(sku, 1390, shop_id="shop_1")
+    assert updated is not None
+    assert updated["price"] == 1390.0
+
+    # Cart MUST reflect the updated price automatically
+    cart = storage_service.load_json_store("cart.json", {})
+    assert cart["shop_1"][0]["price"] == 1390.0
+
+    # Clearing variation_name to empty string must be allowed
+    listed_service.save_listed_product(
+        sku=sku,
+        shopee_url="https://shopee.co.th/product/1/100",
+        name="MAKITA M0910B",
+        brand="MAKITA",
+        cost_price=700,
+        price=1390,
+        variation_name="4 นิ้ว",
+        shop_id="shop_1",
+    )
+    assert listed_service.get_listed_product(sku, shop_id="shop_1")["variation_name"] == "4 นิ้ว"
+    listed_service.save_listed_product(
+        sku=sku,
+        shopee_url="https://shopee.co.th/product/1/100",
+        name="MAKITA M0910B",
+        brand="MAKITA",
+        cost_price=700,
+        price=1390,
+        variation_name="",
+        shop_id="shop_1",
+    )
+    assert listed_service.get_listed_product(sku, shop_id="shop_1")["variation_name"] == ""
+
+
+def test_calculate_shop_price_uses_shop_settings_and_zero_cost_guard():
+    # Zero or negative cost must return 0 (never ฿42!)
+    assert shop_service.calculate_shop_price(0, "shop_1") == 0
+    assert shop_service.calculate_shop_price(-50, "shop_1") == 0
+    assert shop_service.calculate_shop_price(None, "shop_1") == 0
+
+    shop_service.save_shop({
+        "id": "shop_custom",
+        "name": "Custom Shop",
+        "code": "CUST",
+        "brand_display": "CUSTOM",
+        "fee_rate": 0.20,
+        "profit_margin": 0.10,
+        "min_profit": 50.0,
+    })
+    # Cost 1000 -> target net max(1100, 1050) = 1100 -> 1100 / 0.80 = 1375
+    assert shop_service.calculate_shop_price(1000, "shop_custom") == 1375
+    # Cost 100 -> target net max(110, 150) = 150 -> 150 / 0.80 = 188
+    assert shop_service.calculate_shop_price(100, "shop_custom") == 188
+
+
+def test_refresh_cart_seo_titles_preserves_manual_edits(client, auth_headers):
+    sku_custom = "DC-DSM21-100"
+    sku_auto = "M011-M0910B"
+    title_service.save_custom_shopee_title(sku_custom, "ชื่อ SEO ที่ผู้ใช้ตั้งเอง ห้ามทับเด็ดขาด", shop_id="shop_1")
+    storage_service.save_json_store(
+        "cart.json",
+        {
+            "shop_1": [
+                {
+                    "sku": sku_custom,
+                    "name": "DONG CHENG DSM21-100 เครื่องเจียร 4 นิ้ว",
+                    "shopee_title": "ชื่อ SEO ที่ผู้ใช้ตั้งเอง ห้ามทับเด็ดขาด",
+                    "has_custom_seo_title": True,
+                    "brand": "DONG CHENG",
+                },
+                {
+                    "sku": sku_auto,
+                    "name": "MAKITA M0910B เครื่องเจียร 4 นิ้ว",
+                    "shopee_title": "MAKITA M0910B เครื่องเจียร 4 นิ้ว",
+                    "has_custom_seo_title": False,
+                    "brand": "MAKITA",
+                },
+            ]
+        },
+    )
+
+    fake_details = {
+        sku_custom: {"code": sku_custom, "name": "DSM21-100 เครื่องเจียร 4 นิ้ว", "manufacturer": "DONG CHENG"},
+        sku_auto: {"code": sku_auto, "name": "M0910B เครื่องเจียร 4 นิ้ว 540W", "manufacturer": "MAKITA"},
+    }
+
+    with patch.object(ktw_service, "get_product_detail", side_effect=lambda s: fake_details.get(s)):
+        # Default force=False must preserve user's custom title
+        res = client.post("/api/cart/refresh-seo-titles", json={"shop_id": "shop_1"}, headers=auth_headers)
+        assert res.status_code == 200
+        data = res.json()
+        assert data["success"] is True
+        assert data["preserved_custom"] >= 1
+        assert data["titles"][sku_custom] == "ชื่อ SEO ที่ผู้ใช้ตั้งเอง ห้ามทับเด็ดขาด"
+        assert sku_auto in data["titles"]
+        assert "(มากีต้า)" in data["titles"][sku_auto]
+
+        cart_after = storage_service.load_json_store("cart.json", {})["shop_1"]
+        by_sku = {i["sku"]: i for i in cart_after}
+        assert by_sku[sku_custom]["shopee_title"] == "ชื่อ SEO ที่ผู้ใช้ตั้งเอง ห้ามทับเด็ดขาด"
+        assert "(มากีต้า)" in by_sku[sku_auto]["shopee_title"]
+
+
+def test_search_endpoint_scopes_listed_status_by_shop_id(client, auth_headers):
+    sku = "M011-M0910B"
+    listed_service.save_listed_product(
+        sku=sku,
+        shopee_url="https://shopee.co.th/product/1/999",
+        name="MAKITA M0910B",
+        brand="MAKITA",
+        cost_price=700,
+        price=1250,
+        shop_id="shop_1",
+    )
+    mock_search = {
+        "total": 1,
+        "page": 0,
+        "products": [
+            {
+                "sku": sku,
+                "name": "M0910B เครื่องเจียร 4 นิ้ว",
+                "brand": "MAKITA",
+                "price": 700,
+                "stock": 10,
+                "image": "https://shop.ktw.co.th/img.jpg",
+            }
+        ],
+    }
+    with patch.object(app_main, "search_products", return_value=mock_search):
+        r1 = client.get("/api/search?q=M0910B&shop_id=shop_1", headers=auth_headers)
+        assert r1.status_code == 200
+        assert r1.json()["products"][0]["is_listed"] is True
+
+        r2 = client.get("/api/search?q=M0910B&shop_id=shop_2", headers=auth_headers)
+        assert r2.status_code == 200
+        assert r2.json()["products"][0]["is_listed"] is False
+
+
+# ===========================================================================
+# 2. SEO, MODEL EXTRACTION, CATEGORY DETECTION & COVER SPEC DEFAULTS
+# ===========================================================================
+
+def test_extract_model_label_real_skus():
+    # Note: signature is extract_model_label(name, sku, detail=None) -> (model_str, sub_str)
+    assert image_service.extract_model_label("DONG CHENG DSM21-100 เครื่องเจียร 4 นิ้ว", "DC-DSM21-100")[0] == "DSM21-100"
+    assert image_service.extract_model_label("POLO PRH-268001 สว่านโรตารี่", "P651-PRH-268001")[0] == "PRH-268001"
+    # Must NOT hallucinate fake hyphen into PAG1001B -> PAG1-001B
+    assert image_service.extract_model_label("POLO เครื่องเจียร PAG1001B", "P111-PAG1001B")[0] == "PAG1001B"
+    assert image_service.extract_model_label("MAKITA M0910B เครื่องเจียร 4 นิ้ว", "M011-M0910B")[0] == "M0910B"
+    # Preserve '+' suffix and strip KT-J019- prefix
+    assert image_service.extract_model_label("JASIC เครื่องเชื่อม ARC200D+", "KT-J019-ARC200D+")[0] == "ARC200D+"
+    # Short code prefix A1-100 preserved
+    assert image_service.extract_model_label("A1-100 ปืนเป่าลม", "A1-100")[0] == "A1-100"
+    # Must NOT turn "4 ตัว" into "กำลังไฟ 4 ต"
+    lbl, sub = image_service.extract_model_label("FORCE ชุดคีมแหวน 4 ตัว", "F011-4041")
+    assert "กำลังไฟ 4 ต" not in f"{lbl} {sub}"
+
+
+def test_build_shopee_seo_title_real_brands_and_guards():
+    # 1. DONG CHENG / DONGCHENG -> (ดองเช็ง), no brand duplication
+    t_dc = seo_service.build_shopee_seo_title("DONG CHENG", "DONGCHENG DSM21-100 เครื่องเจียร 4 นิ้ว 720W", "DC-DSM21-100")
+    assert "(ดองเช็ง)" in t_dc
+    assert "DONGCHENG" not in t_dc.replace("DONG CHENG", "")
+    assert "DSM21-100" in t_dc
+    assert len(t_dc) <= 120
+
+    # 2. POLO TIGER pressure washer MUST NOT trigger welding ("tig" in "tiger")
+    t_polo = seo_service.build_shopee_seo_title("POLO", "TIGER เครื่องฉีดน้ำแรงดันสูง 120 บาร์", "P171-TIGER")
+    assert "(โปโล)" in t_polo
+    for forbidden in ("ตู้เชื่อม", "MMA", "IGBT", "เครื่องเชื่อม"):
+        assert forbidden not in t_polo, f"Unexpected welding keyword '{forbidden}' in POLO TIGER title: {t_polo}"
+    assert len(t_polo) <= 120
+
+    # 3. JASIC ARC200D+ with description specs and warranty (no duplicate ประกันศูนย์)
+    t_jasic = seo_service.build_shopee_seo_title(
+        "JASIC",
+        "ARC200D+ เครื่องเชื่อมไฟฟ้า 2 ระบบ",
+        "KT-J019-ARC200D+",
+        warranty="ประกันศูนย์ 2 ปี",
+        description="กระแสเชื่อม 20-200 แอมป์ รองรับ Lift TIG อินเวอร์เตอร์ IGBT",
+    )
+    assert "(เจสิค)" in t_jasic
+    assert "ARC200D+" in t_jasic
+    assert "20-200 แอมป์" in t_jasic
+    assert "Lift TIG" in t_jasic
+    assert "ประกันศูนย์ ประกันศูนย์" not in t_jasic
+    assert "ประกันศูนย์ 2 ปี" in t_jasic
+    assert len(t_jasic) <= 120
+
+    # 4. MAKITA, 3M, BOSCH
+    t_makita = seo_service.build_shopee_seo_title("MAKITA", "M0910B เครื่องเจียร 4 นิ้ว 540W", "M011-M0910B")
+    assert "(มากีต้า)" in t_makita and "M0910B" in t_makita and "ประกันศูนย์ 1 ปี" in t_makita
+
+    t_3m = seo_service.build_shopee_seo_title("3M", "Temflex 150 เทปพันสายไฟ สีดำ", "3M-T150")
+    assert ("(3 เอ็ม)" in t_3m or "(3เอ็ม)" in t_3m) and "ของแท้ 100%" in t_3m
+
+    t_bosch = seo_service.build_shopee_seo_title("BOSCH", "GSB 13 RE สว่านกระแทกไฟฟ้า 600W", "B011-GSB13RE")
+    assert "(บ๊อช)" in t_bosch and len(t_bosch) <= 120
+
+    # 5. Accessory guard: drill bit must NOT add "สว่านไฟฟ้า"
+    t_bit = seo_service.build_shopee_seo_title("NACHI", "ดอกสว่านเจาะเหล็ก 5 มม.", "N011-5MM")
+    assert "สว่านไฟฟ้า" not in t_bit
+
+
+def test_detect_shopee_category_no_false_positives():
+    # Ground clamp ("คีมจับสายดิน") MUST NOT be classified as Fertilizer (101179)
+    assert str(seo_service.detect_shopee_category("คีมจับสายดิน 300A")) != "101179"
+    # Grinder without ์ ("เครื่องเจียร 4 นิ้ว") MUST map to angle grinder (101808)
+    assert str(seo_service.detect_shopee_category("DONG CHENG เครื่องเจียร 4 นิ้ว DSM21-100")) == "101808"
+    # Red grease ("จารบีสีแดง") MUST NOT be classified as Paint (101190)
+    assert str(seo_service.detect_shopee_category("TRANE จารบีสีแดง ทนความร้อน")) != "101190"
+
+
+def test_clean_brand_name_precedence_and_no_genuine_fallback():
+    # KT-J / J0 -> JASIC BEFORE K -> KARCHER
+    assert ktw_service.clean_brand_name("", "KT-J019-ARC200D+") == "JASIC"
+    assert ktw_service.clean_brand_name("", "DC-DSM21-100") == "DONG CHENG"
+    # Unknown brand returns "" (NOT "GENUINE")
+    assert ktw_service.clean_brand_name("", "X999-UNKNOWN") == ""
+
+
+def test_cover_defaults_weight_pill_and_no_hallucinations():
+    # 1. Weight in grams must NOT become kg, and unknown brand must NOT become MAKITA
+    detail_grams = {
+        "code": "X999-400G",
+        "name": "คีมตัดสายไฟ 8 นิ้ว",
+        "manufacturer": "",
+        "description": "น้ำหนัก 400 กรัม รับน้ำหนักได้ 150 กก. ใช้งานทนทาน",
+    }
+    defaults = image_service.get_auto_cover_defaults("X999-400G", detail_grams, shop_name="MEGATOOL")
+    assert defaults.get("brand", "") != "MAKITA"
+    pills_joined = " ".join(defaults.get("hero_pills", []))
+    assert "400 กก." not in pills_joined
+    assert "150 กก." not in pills_joined
+
+    # 2. Regular metal drill bit must NOT be titled "ดอกสว่านเจดีย์"
+    detail_bit = {
+        "code": "N011-0500",
+        "name": "ดอกสว่านเจาะเหล็ก 5 มม.",
+        "manufacturer": "NACHI",
+        "description": "ดอกสว่านเจาะเหล็กไฮสปีด HSS",
+    }
+    defaults_bit = image_service.get_auto_cover_defaults("N011-0500", detail_bit, shop_name="MEGATOOL")
+    assert "เจดีย์" not in defaults_bit.get("category_title", "")
+
+
+def test_generate_comparison_card_long_spec_no_infinite_loop_and_2400px(tmp_path):
+    out_path = str(tmp_path / "comparison_test.jpg")
+    sample_img = _make_sample_pil_image((600, 600))
+    items = [
+        {
+            "sku": "SKU-A1",
+            "name": "รุ่น A1",
+            "price": 1290,
+            "image": "https://shop.ktw.co.th/a1.jpg",
+            "specs": {"กำลังไฟ": "ข้อมูลสเปกยาวมากเป็นพิเศษไม่มีช่องว่าง_" + ("X" * 180)},
+        },
+        {
+            "sku": "SKU-A2",
+            "name": "รุ่น A2",
+            "price": 1590,
+            "image": "https://shop.ktw.co.th/a2.jpg",
+            "specs": {"กำลังไฟ": "1500W / 220V"},
+        },
+    ]
+    with patch.object(image_service, "fetch_image_safe", return_value=sample_img):
+        res_path = image_service.generate_comparison_card(items, out_path, parent_title="ตารางเปรียบเทียบ", shop_name="MEGATOOL")
+    assert res_path and os.path.exists(res_path)
+    with Image.open(res_path) as im:
+        assert im.size == (2400, 2400), f"Expected 2400x2400 Ultra-HD, got {im.size}"
+
+
+# ===========================================================================
+# 3. RENDER 512MB RAM / EPHEMERAL DISK SELF-HEAL & 2400x2400 ULTRA-HD CDN
+# ===========================================================================
+
+def test_process_single_image_empty_disk_self_heals_and_never_leaks_onrender(tmp_path, monkeypatch):
+    # Point relative covers dir checks into tmp_path via chdir while preserving template/asset lookups?
+    # Better: create a unique SKU so we clean up any file written to app/static/covers/ in finally.
+    sku = "TEST-HEAL-9001"
+    raw_ktw_url = "https://shop.ktw.co.th/medias/test-heal-9001.jpg"
+    missing_local_cover = "/static/covers/TEST-HEAL-9001_auto_spec_deadbeef.jpg"
+    sample_img = _make_sample_pil_image((900, 900))
+    uploaded_sizes = []
+
+    def fake_upload_to_cdn(local_path, **kwargs):
+        with Image.open(local_path) as im:
+            uploaded_sizes.append(im.size)
+        return "https://iili.io/testHealed2400.jpg"
+
+    detail = {
+        "code": sku,
+        "name": "DSM21-100 เครื่องเจียร 4 นิ้ว 720W",
+        "manufacturer": "DONG CHENG",
+        "description": "กำลังไฟ 720 วัตต์ ความเร็วรอบ 11800 รอบ/นาที",
+    }
+
+    # Ensure cover file does NOT exist on disk (simulates Render restart!)
+    disk_cover = os.path.join("app/static/covers", "TEST-HEAL-9001_auto_spec_deadbeef.jpg")
+    if os.path.exists(disk_cover):
+        os.remove(disk_cover)
+
+    try:
+        with patch.object(image_service, "fetch_image_safe", side_effect=lambda *a, **kw: _make_sample_pil_image((900, 900))), \
+             patch.object(ktw_service, "get_product_detail", return_value=detail), \
+             patch.object(shopee_service, "get_product_detail", return_value=detail), \
+             patch.object(shopee_service, "extract_product_images", return_value=[raw_ktw_url]), \
+             patch.object(shopee_service, "upload_to_cdn", side_effect=fake_upload_to_cdn):
+            idx_res, url = shopee_service._process_single_image(
+                raw_img_url=missing_local_cover,
+                img_idx=0,
+                sku=sku,
+                brand="DONG CHENG",
+                badge_text="มีสต็อกพร้อมส่งทันที",
+                shop_name="MEGATOOL",
+                use_template=True,
+                template_type="auto_spec",
+                item_info={"sku": sku, "all_images": [raw_ktw_url]},
+            )
+
+        assert idx_res == 0
+        assert url == "https://iili.io/testHealed2400.jpg"
+        assert "onrender.com" not in url
+        assert uploaded_sizes and uploaded_sizes[0] == (2400, 2400)
+
+        # Now simulate TOTAL CDN failure -> must fall back to raw KTW HTTPS URL, NEVER onrender.com!
+        with patch.object(image_service, "fetch_image_safe", side_effect=lambda *a, **kw: _make_sample_pil_image((900, 900))), \
+             patch.object(ktw_service, "get_product_detail", return_value=detail), \
+             patch.object(shopee_service, "get_product_detail", return_value=detail), \
+             patch.object(shopee_service, "extract_product_images", return_value=[raw_ktw_url]), \
+             patch.object(shopee_service, "upload_to_cdn", return_value=None):
+            _, fallback_url = shopee_service._process_single_image(
+                raw_img_url=missing_local_cover,
+                img_idx=0,
+                sku=sku,
+                brand="DONG CHENG",
+                badge_text="มีสต็อกพร้อมส่งทันที",
+                shop_name="MEGATOOL",
+                use_template=True,
+                template_type="auto_spec",
+                item_info={"sku": sku, "all_images": [raw_ktw_url]},
+            )
+        assert fallback_url == raw_ktw_url
+        assert "onrender.com" not in (fallback_url or "")
+        assert not (fallback_url or "").startswith("/static/")
+    finally:
+        # Clean up any temporary test cover files created in app/static/covers
+        for f in Path("app/static/covers").glob("TEST-HEAL-9001*"):
+            f.unlink(missing_ok=True)
+        for f in Path("app/static/covers").glob("*TEST-HEAL-9001*"):
+            f.unlink(missing_ok=True)
+
+
+def test_prepare_shopee_jpeg_bytes_keeps_2400x2400_under_2mb(tmp_path):
+    # Create a high-frequency noisy 2400x2400 image that would exceed 2MB at quality=95
+    noisy_bytes = os.urandom(2400 * 2400 * 3)
+    img = Image.frombytes("RGB", (2400, 2400), noisy_bytes)
+    src_path = str(tmp_path / "noisy_2400.jpg")
+    img.save(src_path, "JPEG", quality=98)
+
+    out_bytes = image_service._prepare_shopee_jpeg_bytes(src_path, max_bytes=1_900_000)
+    assert len(out_bytes) <= 1_900_000
+    with Image.open(io.BytesIO(out_bytes)) as decoded:
+        assert decoded.size == (2400, 2400), "Resolution MUST remain 2400x2400 Ultra-HD!"
+
+
+def test_storage_service_refuses_db_overwrite_when_hydration_failed(monkeypatch):
+    monkeypatch.setattr(storage_service, "_get_db_url", lambda: "postgresql://fake-host/db")
+    monkeypatch.setattr(storage_service, "_DB_HYDRATION_OK", False)
+
+    connect_called = []
+    monkeypatch.setattr(storage_service, "_connect", lambda: connect_called.append(True))
+
+    # Must still write to local disk without touching Neon PostgreSQL
+    storage_service.save_json_store("cart.json", {"shop_1": []})
+    assert connect_called == [], "Must NEVER overwrite Neon when startup hydration failed!"
+
+
+def test_cdn_cache_invalidation_removes_entries(isolated_storage):
+    image_service._save_cdn_cache_threadsafe("SKU1_cover_abc.jpg", "https://iili.io/abc.jpg")
+    image_service._save_cdn_cache_threadsafe("SKU2_cover_xyz.jpg", "https://iili.io/xyz.jpg")
+    image_service.flush_cdn_cache_to_db()
+
+    removed = image_service.invalidate_cdn_cache(filenames=["SKU1_cover_abc.jpg"])
+    assert removed >= 1
+    assert "SKU1_cover_abc.jpg" not in image_service._MEM_CACHE
+    assert "SKU2_cover_xyz.jpg" in image_service._MEM_CACHE
+
+
+# ===========================================================================
+# 4. SHOPEE MASS UPLOAD EXCEL OOXML INTEGRITY & IMPORT
+# ===========================================================================
+
+def test_export_shopee_batch_end_to_end_ooxml_validation(tmp_path):
+    sample_img = _make_sample_pil_image((800, 800))
+
+    fake_details = {
+        "TEST-SINGLE-1": {
+            "code": "TEST-SINGLE-1",
+            "name": "DSM21-100 เครื่องเจียร 4 นิ้ว 720W",
+            "manufacturer": "DONG CHENG",
+            "price": {"value": 800},
+            "stock": {"stockLevel": 15},
+            "weight": 2.1,
+            "description": "<p>กำลังไฟ 720W\x0b ความเร็วรอบ 11800 rpm\x00</p>",
+        },
+        "TEST-VAR-1": {
+            "code": "TEST-VAR-1",
+            "name": "POLO TIGER เครื่องฉีดน้ำ 120 บาร์",
+            "manufacturer": "POLO",
+            "price": {"value": 2500},
+            "stock": {"stockLevel": 8},
+            "weight": 12.0,
+            "description": "แรงดัน 120 บาร์ 1600 วัตต์",
+        },
+        "TEST-VAR-2": {
+            "code": "TEST-VAR-2",
+            "name": "POLO SUPER เครื่องฉีดน้ำ 160 บาร์",
+            "manufacturer": "POLO",
+            "price": {"value": 5200},
+            "stock": {"stockLevel": 4},
+            "conversionUnits": [{"conversionGross": 25.0, "conversionLength": 500, "conversionWidth": 400, "conversionHeight": 450}],
+            "description": "แรงดัน 160 บาร์ 2200 วัตต์ น้ำหนัก 25 กก.",
+        },
+        "TEST-ZERO-COST": {
+            "code": "TEST-ZERO-COST",
+            "name": "สินค้าทดสอบไม่มีต้นทุน",
+            "manufacturer": "MAKITA",
+            "price": {"value": 0},
+            "stock": {"stockLevel": 5},
+            "weight": 1.0,
+            "description": "ไม่มีราคาทุน",
+        },
+    }
+
+    fake_images = {
+        "TEST-SINGLE-1": ["https://shop.ktw.co.th/s1_1.jpg", "https://shop.ktw.co.th/s1_2.jpg"],
+        "TEST-VAR-1": ["https://shop.ktw.co.th/v1_1.jpg"],
+        "TEST-VAR-2": ["https://shop.ktw.co.th/v2_1.jpg"],
+        "TEST-ZERO-COST": ["https://shop.ktw.co.th/z1.jpg"],
+    }
+
+    product_items = [
+        {
+            "sku": "TEST-SINGLE-1",
+            "price": 1290,
+            "use_template": True,
+            "template_type": "auto_spec",
+            "selected_images": fake_images["TEST-SINGLE-1"],
+        },
+        {
+            "sku": "TEST-VAR-1",
+            "price": 3890,
+            "variation_name": "รุ่นมาตรฐาน",  # Intentional duplicate option name!
+            "shopee_url": "https://shopee.co.th/product/123/456/",
+            "use_template": True,
+            "template_type": "auto_spec",
+            "selected_images": fake_images["TEST-VAR-1"],
+        },
+        {
+            "sku": "TEST-VAR-2",
+            "price": 7890,
+            "variation_name": "รุ่นมาตรฐาน",  # Intentional duplicate option name!
+            "shopee_url": "https://shopee.co.th/product/123/456",  # Trailing slash diff must still group!
+            "use_template": True,
+            "template_type": "auto_spec",
+            "selected_images": fake_images["TEST-VAR-2"],
+        },
+        {
+            "sku": "TEST-ZERO-COST",
+            # No price and cost=0 -> MUST be skipped with warning, NOT exported at ฿42
+            "use_template": False,
+            "selected_images": fake_images["TEST-ZERO-COST"],
+        },
+    ]
+
+    meta_out = {}
+    out_fname = "Test_Shopee_Regression_Output.xlsx"
+    out_disk_path = None
+    try:
+        with patch.object(image_service, "fetch_image_safe", side_effect=lambda *a, **kw: _make_sample_pil_image((800, 800))), \
+             patch.object(ktw_service, "get_product_detail", side_effect=lambda s: fake_details.get(s)), \
+             patch.object(shopee_service, "get_product_detail", side_effect=lambda s: fake_details.get(s)), \
+             patch.object(shopee_service, "extract_product_images", side_effect=lambda d: fake_images.get(d.get("code"), [])), \
+             patch.object(shopee_service, "upload_to_cdn", side_effect=lambda p, **kw: f"https://iili.io/{Path(p).stem[:16]}.jpg"):
+            web_path = shopee_service.export_shopee_batch(
+                product_items=product_items,
+                output_filename=out_fname,
+                shop_name="MEGATOOL",
+                export_mode="smart_mixed",
+                include_comparison=False,
+                shop_id="shop_1",
+                meta_out=meta_out,
+            )
+
+        assert web_path == f"/static/{out_fname}"
+        out_disk_path = os.path.join("app", web_path.lstrip("/"))
+        assert os.path.exists(out_disk_path)
+        assert any("TEST-ZERO-COST" in w for w in meta_out.get("warnings", []))
+
+        # 1. Raw XML OOXML integrity check (NO ns0:, valid XML, Row 2 hash preserved)
+        with zipfile.ZipFile(out_disk_path, "r") as zf:
+            sheet2_xml = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+            ss_xml = zf.read("xl/sharedStrings.xml").decode("utf-8")
+
+        assert "ns0:" not in sheet2_xml, "Found invalid ns0: prefix in sheet2.xml!"
+        assert "ns0:" not in ss_xml, "Found invalid ns0: prefix in sharedStrings.xml!"
+        assert "onrender.com" not in sheet2_xml.lower()
+        assert "onrender.com" not in ss_xml.lower()
+        # Must parse cleanly as strict XML 1.0 (control chars \x0b, \x00 stripped!)
+        ET.fromstring(sheet2_xml.encode("utf-8"))
+        ET.fromstring(ss_xml.encode("utf-8"))
+
+        # 2. Parse OOXML directly (same way Shopee parses Mass Upload — openpyxl fails on Shopee's own template!)
+        NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+
+        def _parse_ooxml_cells(xlsx_path):
+            with zipfile.ZipFile(xlsx_path, "r") as zf:
+                ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                shared = []
+                for si in ss_root.findall("s:si", NS):
+                    shared.append("".join(t.text or "" for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")))
+                sh_root = ET.fromstring(zf.read("xl/worksheets/sheet2.xml"))
+                cells = {}
+                for row_el in sh_root.findall(".//s:sheetData/s:row", NS):
+                    r_num = int(row_el.attrib.get("r", "0"))
+                    row_map = {}
+                    for c_el in row_el.findall("s:c", NS):
+                        ref = c_el.attrib.get("r", "")
+                        col = re.sub(r"\d+", "", ref)
+                        t_attr = c_el.attrib.get("t", "")
+                        v_el = c_el.find("s:v", NS)
+                        is_el = c_el.find("s:is", NS)
+                        if t_attr == "s" and v_el is not None and v_el.text is not None:
+                            idx = int(v_el.text)
+                            val = shared[idx] if 0 <= idx < len(shared) else ""
+                        elif t_attr == "inlineStr" and is_el is not None:
+                            val = "".join(t.text or "" for t in is_el.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t"))
+                        elif v_el is not None:
+                            val = v_el.text
+                        else:
+                            val = ""
+                        row_map[col] = val
+                    cells[r_num] = row_map
+                return cells
+
+        orig_cells = _parse_ooxml_cells(shopee_service.TEMPLATE_PATH)
+        out_cells = _parse_ooxml_cells(out_disk_path)
+
+        # Verify Row 2 Shopee template hash matches original template byte-for-byte
+        assert out_cells.get(2, {}).get("A") == orig_cells.get(2, {}).get("A"), "Row 2 Shopee template hash corrupted!"
+        # Verify Rows 1-6 header metadata preserved
+        for meta_r in range(1, 7):
+            assert meta_r in out_cells
+
+        # Resolve dynamic shipping channel columns from Row 1 of sheet2
+        row1 = out_cells.get(1, {})
+        col_std_7000 = next((c for c, v in row1.items() if str(v).startswith("channel_id.7000")), None)
+        col_bulky_7001 = next((c for c, v in row1.items() if str(v).startswith("channel_id.7001")), None)
+        assert col_std_7000 and col_bulky_7001
+
+        # Collect exported rows starting at Row 7
+        data_rows = [r for r in sorted(out_cells.keys()) if r >= 7 and (out_cells[r].get("B") or out_cells[r].get("R") or out_cells[r].get("I"))]
+        # 1 single + 2 variations = 3 rows (TEST-ZERO-COST skipped!)
+        assert len(data_rows) == 3
+
+        var_option_names = []
+        bulky_checked = False
+        normal_checked = False
+        for r in data_rows:
+            rmap = out_cells[r]
+            title = str(rmap.get("B") or "")
+            desc = str(rmap.get("C") or "")
+            price = float(rmap.get("P") or 0)
+            stock = int(float(rmap.get("Q") or 0))
+            weight = float(rmap.get("AE") or 0)
+            sku_val = str(rmap.get("R") or rmap.get("I") or "")
+
+            assert 0 < len(title) <= 120
+            assert len(desc) <= 3000
+            assert "\x0b" not in desc and "\x00" not in desc
+            assert price > 0 and price != 42
+            assert stock >= 0
+            assert weight > 0
+
+            # Check ALL image columns (M, V-AD)
+            for col in ["M", "V", "W", "X", "Y", "Z", "AA", "AB", "AC", "AD"]:
+                val = str(rmap.get(col) or "").strip()
+                if val:
+                    assert val.startswith("https://"), f"Non-HTTPS image in {col}{r}: {val}"
+                    assert "onrender.com" not in val.lower()
+
+            if sku_val in ("TEST-VAR-1", "TEST-VAR-2"):
+                opt = str(rmap.get("L") or "").strip()
+                assert opt != ""
+                var_option_names.append(opt)
+            if sku_val == "TEST-VAR-2":
+                # >20kg bulky item must enable Bulky shipping (channel_id.7001) and disable standard (7000)
+                assert rmap.get(col_bulky_7001) == "เปิด"
+                assert rmap.get(col_std_7000) == "ปิด"
+                bulky_checked = True
+            if sku_val == "TEST-SINGLE-1":
+                assert rmap.get(col_std_7000) == "เปิด"
+                assert rmap.get(col_bulky_7001) == "ปิด"
+                normal_checked = True
+
+        # Duplicate variation option names MUST have been deduplicated!
+        assert len(var_option_names) == 2
+        assert len(set(var_option_names)) == 2, f"Duplicate option names not deduplicated: {var_option_names}"
+        assert bulky_checked and normal_checked
+    finally:
+        if out_disk_path and os.path.exists(out_disk_path):
+            os.remove(out_disk_path)
+        for prefix in ("TEST-SINGLE-1", "TEST-VAR-1", "TEST-VAR-2", "TEST-ZERO-COST"):
+            for f in Path("app/static/covers").glob(f"*{prefix}*"):
+                f.unlink(missing_ok=True)
+
+
+def test_import_shopee_titles_from_excel_skips_rows_1_to_6_and_reads_all_sheets():
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "คำแนะนำ"
+    ws1["A1"] = "Instructions sheet"
+
+    ws2 = wb.create_sheet(title="รูปแบบ")
+    # Rows 1-6: Shopee template header/instructions that MUST be skipped
+    ws2["A1"] = "ps_product_id"
+    ws2["B1"] = "ps_product_name"
+    ws2["C1"] = "ps_sku_short"
+    ws2["B2"] = "basic_info_template_hash"
+    ws2["C2"] = "TEST-META"
+    ws2["B3"] = "ชื่อสินค้า"
+    ws2["C3"] = "SKU"
+    ws2["B4"] = "บังคับ"
+    ws2["C4"] = "ไม่บังคับ"
+    # Row 7: Real product data
+    ws2["B7"] = "MAKITA เครื่องเจียร 4 นิ้ว M0910B (มากีต้า) ประกันศูนย์ 1 ปี"
+    ws2["C7"] = "M011-M0910B"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+
+    res = title_service.import_shopee_titles_from_excel(buf.getvalue(), shop_id="shop_1")
+    assert res["success"] is True
+    assert res["updated_count"] == 1
+    assert title_service.get_custom_shopee_title("M011-M0910B", shop_id="shop_1") == "MAKITA เครื่องเจียร 4 นิ้ว M0910B (มากีต้า) ประกันศูนย์ 1 ปี"
+    assert title_service.get_custom_shopee_title("TEST-META", shop_id="shop_1") is None
+    assert title_service.get_custom_shopee_title("SKU", shop_id="shop_1") is None
+
+
+# ===========================================================================
+# 5. SECURITY, AUTH ENFORCEMENT, PATH TRAVERSAL & SSRF GUARDS
+# ===========================================================================
+
+def test_unauthenticated_endpoints_strip_costs_and_block_mutations(client):
+    # Mutating & sensitive endpoints MUST return 401 without token
+    assert client.get("/api/listed").status_code == 401
+    assert client.post("/api/cart", json={"shop_id": "shop_1", "items": []}).status_code == 401
+    assert client.request("DELETE", "/api/saved-covers", json={"sku": "X", "url": "/static/covers/a.jpg"}).status_code == 401
+    assert client.post("/api/export", json={"items": []}).status_code == 401
+
+    # Public search without auth MUST strip sensitive cost/price fields
+    mock_search = {
+        "total": 1,
+        "page": 0,
+        "products": [
+            {"sku": "M011-M0910B", "name": "M0910B", "price": 750, "cost_price": 750, "was_price": 1200}
+        ],
+    }
+    with patch.object(app_main, "search_products", return_value=mock_search):
+        res = client.get("/api/search?q=M0910B")
+        assert res.status_code == 200
+        prod = res.json()["products"][0]
+        assert prod.get("price") is None
+        assert prod.get("cost_price") is None
+        assert prod.get("was_price") is None
+
+
+def test_path_traversal_blocked_on_all_file_endpoints(client, auth_headers):
+    # 1. DELETE /api/saved-covers traversal must be rejected
+    r_del = client.request(
+        "DELETE",
+        "/api/saved-covers",
+        json={"sku": "M011-M0910B", "url": "/static/covers/../../app/main.py"},
+        headers=auth_headers,
+    )
+    assert r_del.status_code == 400
+    assert os.path.exists("app/main.py")
+
+    # 2. Download export traversal must be rejected
+    r_dl = client.get("/api/download-export/..%2Fapp%2Fmain.py", headers=auth_headers)
+    assert r_dl.status_code in (400, 404)
+
+    # 3. Serve cover traversal must be rejected
+    r_cov = client.get("/static/covers/..%2F..%2Fapp%2Fmain.py")
+    assert r_cov.status_code in (400, 404)
+
+
+def test_delete_custom_product_image_rejects_empty_filename():
+    # Seed two real collage entries for a SKU
+    storage_service.save_json_store(
+        "product_collages.json",
+        {"SKU-SAFE": ["https://iili.io/keep1.jpg", "https://iili.io/keep2.jpg"]},
+    )
+    # Trailing slash URL has empty basename -> MUST return False and delete NOTHING!
+    assert image_service.delete_custom_product_image("SKU-SAFE", "https://example.com/") is False
+    assert image_service.delete_custom_product_image("SKU-SAFE", "") is False
+
+    remaining = image_service.get_custom_product_images("SKU-SAFE")
+    assert len(remaining) == 2
+
+    # Exact filename match deletes ONLY the targeted image
+    assert image_service.delete_custom_product_image("SKU-SAFE", "https://iili.io/keep1.jpg") is True
+    remaining_after = image_service.get_custom_product_images("SKU-SAFE")
+    assert remaining_after == ["https://iili.io/keep2.jpg"]
+
+
+def test_fetch_image_safe_blocks_ssrf_and_arbitrary_local_paths():
+    with pytest.raises(ValueError):
+        image_service.fetch_image_safe("http://169.254.169.254/latest/meta-data/")
+    with pytest.raises(ValueError):
+        image_service.fetch_image_safe("http://127.0.0.1:8000/api/listed")
+    with pytest.raises(ValueError):
+        image_service.fetch_image_safe("app/data/listed_products.json")
+    with pytest.raises(ValueError):
+        image_service.fetch_image_safe("file:///etc/passwd")

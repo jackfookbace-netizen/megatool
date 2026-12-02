@@ -2,12 +2,15 @@ import os
 import sys
 import json
 import re
+import gc
+import zlib
 import threading
 import uuid
 import time
+import urllib.parse
 from fastapi import FastAPI, Query, HTTPException, Request, Response, Depends, Header, UploadFile, File
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 
@@ -16,16 +19,27 @@ try:
 except Exception:
     pass
 
-from app.ktw_service import search_products, get_product_detail, extract_product_images, detect_brand_from_sku
+from app.storage_service import (
+    save_json_store, sync_all_from_db_to_disk, get_db_status,
+    load_json_store, get_store_lock
+)
+
+# Hydrate persistent stores from Neon PostgreSQL FIRST before importing image_service caches
+os.makedirs("app/static/covers", exist_ok=True)
+sync_all_from_db_to_disk()
+
+from app.ktw_service import search_products, get_product_detail, extract_product_images, detect_brand_from_sku, clean_brand_name
 from app.image_service import (
     generate_cover, generate_collage, generate_comparison_card, upload_to_cdn,
-    save_custom_product_image, get_custom_product_images, delete_custom_product_image
+    save_custom_product_image, get_custom_product_images, delete_custom_product_image,
+    reload_cdn_cache_from_db, invalidate_cdn_cache, flush_cdn_cache_to_db,
+    get_cached_cdn_url, clear_image_caches, PIL_RENDER_SEMAPHORE
 )
 from app.shopee_service import export_shopee_batch
 from app.auth_service import verify_user, create_token, verify_token
 from app.shop_service import get_all_shops, get_shop, save_shop
 from app.listed_service import (
-    get_all_listed, get_listed_product, save_listed_product,
+    get_all_listed, save_listed_product,
     delete_listed_product, get_dashboard_summary, update_listed_product_price,
     clone_product_to_shop
 )
@@ -34,7 +48,9 @@ from app.title_service import (
     get_all_custom_shopee_titles, import_shopee_titles_from_excel,
     delete_custom_shopee_title
 )
-from app.storage_service import save_json_store, sync_all_from_db_to_disk, get_db_status
+
+# Authoritatively reload CDN cache from Neon-hydrated disk copy
+reload_cdn_cache_from_db()
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -48,11 +64,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Ensure static folders and hydrate persistent stores from Neon PostgreSQL if configured
-os.makedirs("app/static/covers", exist_ok=True)
-sync_all_from_db_to_disk()
-
 SAVED_COVERS_FILE = "app/data/saved_covers.json"
+COVERS_DIR_REAL = os.path.realpath("app/static/covers")
+
+
+def _safe_sku_for_filename(sku: str) -> str:
+    return re.sub(r'[^A-Za-z0-9._+-]', '_', str(sku or 'ITEM').strip())[:60] or 'ITEM'
+
+
+def _safe_cover_path(filename: str) -> Optional[str]:
+    safe_fn = os.path.basename(str(filename or "").split("?")[0].replace("\\", "/"))
+    if not safe_fn or safe_fn != str(filename or "").split("?")[0] or ".." in safe_fn:
+        return None
+    candidate = os.path.realpath(os.path.join(COVERS_DIR_REAL, safe_fn))
+    if not candidate.startswith(COVERS_DIR_REAL + os.sep):
+        return None
+    return candidate
+
 
 def _deduplicate_sku_covers(entries: list) -> list:
     if not isinstance(entries, list):
@@ -80,33 +108,24 @@ def _deduplicate_sku_covers(entries: list) -> list:
         result.append(item)
     return result
 
-def _load_saved_covers_db() -> dict:
-    if os.path.exists(SAVED_COVERS_FILE):
-        try:
-            with open(SAVED_COVERS_FILE, "r", encoding="utf-8") as f:
-                raw_db = json.load(f)
-                if isinstance(raw_db, dict):
-                    return {k: _deduplicate_sku_covers(v) for k, v in raw_db.items()}
-        except Exception:
-            pass
+def _load_saved_covers_db(raise_on_corrupt: bool = False) -> dict:
+    raw_db = load_json_store("saved_covers.json", default=dict, raise_on_corrupt=raise_on_corrupt)
+    if isinstance(raw_db, dict):
+        return {k: _deduplicate_sku_covers(v) for k, v in raw_db.items()}
     return {}
 
 def _save_saved_covers_db(db: dict):
     os.makedirs(os.path.dirname(SAVED_COVERS_FILE), exist_ok=True)
-    clean_db = {k: _deduplicate_sku_covers(v) for k, v in (db or {}).items()}
-    save_json_store("saved_covers.json", clean_db)
+    with get_store_lock("saved_covers.json"):
+        clean_db = {k: _deduplicate_sku_covers(v) for k, v in (db or {}).items()}
+        save_json_store("saved_covers.json", clean_db)
 
-_COVER_HEAL_SEMAPHORE = threading.Semaphore(2)
-_COVER_FILE_LOCKS = {}
-_COVER_LOCKS_GUARD = threading.Lock()
+# Fixed 64-lock striped pool (bounded memory — prevents DoS/leak from arbitrary filename requests!)
+_COVER_STRIPE_LOCKS = [threading.Lock() for _ in range(64)]
 
 def _get_cover_file_lock(fname: str) -> threading.Lock:
-    with _COVER_LOCKS_GUARD:
-        lk = _COVER_FILE_LOCKS.get(fname)
-        if lk is None:
-            lk = threading.Lock()
-            _COVER_FILE_LOCKS[fname] = lk
-        return lk
+    idx = zlib.crc32((fname or "").encode("utf-8")) % len(_COVER_STRIPE_LOCKS)
+    return _COVER_STRIPE_LOCKS[idx]
 
 def _extract_sku_from_cover_filename(filename: str) -> str:
     # Handles SKUs containing underscores (e.g. DC-DCJZ1202I_E_megatool_auto_spec_xxxx_preview.jpg)
@@ -117,104 +136,114 @@ def _extract_sku_from_cover_filename(filename: str) -> str:
 
 @app.get("/static/covers/{filename}")
 def serve_cover_image(filename: str):
-    file_path = os.path.join("app/static/covers", filename)
+    file_path = _safe_cover_path(filename)
+    if not file_path:
+        raise HTTPException(status_code=400, detail="Invalid cover filename")
+    safe_fn = os.path.basename(file_path)
     cache_headers = {"Cache-Control": "public, max-age=86400"}
     if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
         return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
 
-    # Per-filename lock prevents duplicate concurrent generation (e.g. main canvas + thumbnail hitting same URL)
-    # and global Semaphore(2) prevents 19-thread OOM crashes on Render 512MB Free Tier!
-    file_lock = _get_cover_file_lock(filename)
+    file_lock = _get_cover_file_lock(safe_fn)
     with file_lock:
-        # Re-check disk after acquiring per-file lock (another thread may have just finished writing it!)
         if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
             return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
         elif os.path.exists(file_path):
             try:
                 os.remove(file_path)
-            except Exception:
-                pass
+            except OSError as e_rm:
+                print(f"Warning removing corrupt partial cover {safe_fn}: {e_rm}")
 
-        # Fast-path #1: Check Neon-hydrated cdn_cache.json for any filename (covers + gallery angles)
+        # Fast-path #1: Check Neon-hydrated cdn_cache.json for any filename (covers + gallery angles + collages)
         try:
-            from app.image_service import get_cached_cdn_url
-            cached_cdn_fast = get_cached_cdn_url(filename)
+            cached_cdn_fast = get_cached_cdn_url(safe_fn)
             if cached_cdn_fast and cached_cdn_fast.startswith("https://iili.io/"):
-                from fastapi.responses import RedirectResponse
                 return RedirectResponse(cached_cdn_fast, status_code=302)
-        except Exception:
-            pass
+        except Exception as e_cdn:
+            print(f"CDN fast lookup warning for {safe_fn}: {e_cdn}")
+
+        # Fast-path #1b: Collage / Comparison files check product_collages.json (NEVER fall back to Cover #1!)
+        is_collage_or_comp = safe_fn.startswith(("collage_", "comparison_"))
+        if is_collage_or_comp:
+            try:
+                coll_db = load_json_store("product_collages.json", default=dict)
+                if isinstance(coll_db, dict):
+                    for _c_sku, c_items in coll_db.items():
+                        for ci in (c_items or []):
+                            if isinstance(ci, dict) and safe_fn in str(ci.get("url", "")):
+                                cu = str(ci.get("cdn_url") or "")
+                                if cu.startswith("http") and "onrender.com" not in cu:
+                                    return RedirectResponse(cu, status_code=302)
+            except Exception as e_col:
+                print(f"Collage redirect lookup warning for {safe_fn}: {e_col}")
+            raise HTTPException(status_code=404, detail="Collage or comparison image not found")
 
         # Fast-path #2: Check gallery_angle_map.json so gallery angles (#2-#9) self-heal to the EXACT angle (never Cover #1!)
         try:
-            gmap_p = os.path.join("app/data", "gallery_angle_map.json")
-            if os.path.exists(gmap_p):
-                with open(gmap_p, "r", encoding="utf-8") as gf:
-                    gmap = json.load(gf)
-                g_info = gmap.get(filename) if isinstance(gmap, dict) else None
-                if isinstance(g_info, dict) and g_info.get("raw_url"):
-                    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-                    with _COVER_HEAL_SEMAPHORE:
-                        if not g_info.get("use_template", True):
-                            from app.image_service import fetch_image_safe
-                            im_raw = fetch_image_safe(g_info["raw_url"])
+            gmap = load_json_store("gallery_angle_map.json", default=dict)
+            g_info = gmap.get(safe_fn) if isinstance(gmap, dict) else None
+            if isinstance(g_info, dict) and g_info.get("raw_url"):
+                os.makedirs(os.path.dirname(file_path), exist_ok=True)
+                if not g_info.get("use_template", True):
+                    with PIL_RENDER_SEMAPHORE:
+                        from app.image_service import fetch_image_safe
+                        im_raw = fetch_image_safe(g_info["raw_url"])
+                        try:
                             im_raw.convert("RGB").save(file_path, "JPEG", quality=92)
-                        else:
-                            from app.image_service import generate_cover
-                            generate_cover(
-                                g_info["raw_url"],
-                                file_path,
-                                brand=g_info.get("brand"),
-                                sku=g_info.get("sku", ""),
-                                badge_text=g_info.get("badge_text"),
-                                shop_name=g_info.get("shop_name", "MEGATOOL"),
-                                overwrite=True,
-                                template_type="standard",
-                                hd_scale=2
-                            )
-                    if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
-                        return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
+                        finally:
+                            im_raw.close()
+                else:
+                    generate_cover(
+                        g_info["raw_url"],
+                        file_path,
+                        brand=g_info.get("brand"),
+                        sku=g_info.get("sku", ""),
+                        badge_text=g_info.get("badge_text"),
+                        shop_name=g_info.get("shop_name", "MEGATOOL"),
+                        overwrite=True,
+                        template_type="standard",
+                        hd_scale=2
+                    )
+                if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
+                    return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
         except Exception as g_err:
-            print(f"Gallery angle self-heal error for {filename}:", g_err)
+            print(f"Gallery angle self-heal error for {safe_fn}:", g_err)
 
-        # Self-Healing: Re-generate on demand if missing after container deploy/reboot
+        # If this is a gallery angle filename (raw_* or SKU_{10hex}.jpg) that wasn't in gallery_angle_map,
+        # DO NOT falsely serve Cover #1!
+        is_cover_fn = ("_preview." in safe_fn) or safe_fn.startswith("custom_cover_")
+        if not is_cover_fn:
+            raise HTTPException(status_code=404, detail="Gallery angle image not found")
+
+        # Self-Healing for Cover #1: Re-generate on demand if missing after container deploy/reboot
         db = _load_saved_covers_db()
-        clean_target = f"/static/covers/{filename}"
+        clean_target = f"/static/covers/{safe_fn}"
         matched_entry = None
-        for sku, items in db.items():
+        for sku_k, items in db.items():
             for item in items:
                 u = (item.get("url") if isinstance(item, dict) else str(item)).split("?")[0]
-                if u == clean_target or filename in u:
+                if u == clean_target or safe_fn == os.path.basename(u):
                     matched_entry = item
                     break
             if matched_entry:
                 break
 
-        # Fast-path: if Neon/saved_covers already has a valid permanent Cloudflare iili.io CDN URL, redirect immediately!
         if isinstance(matched_entry, dict):
             cdn_fast = matched_entry.get("cdn_url")
-            if cdn_fast and str(cdn_fast).startswith("https://iili.io/") and filename not in str(cdn_fast):
-                from fastapi.responses import RedirectResponse
+            if cdn_fast and str(cdn_fast).startswith("https://iili.io/") and safe_fn not in str(cdn_fast):
                 return RedirectResponse(cdn_fast, status_code=302)
 
-        # Fallback: infer SKU cleanly even if SKU contains underscores (e.g. DC-DCJZ1202I_E)
         if not matched_entry:
-            possible_sku = _extract_sku_from_cover_filename(filename)
+            possible_sku = _extract_sku_from_cover_filename(safe_fn)
             if possible_sku in db and db[possible_sku]:
                 matched_entry = db[possible_sku][0]
-            elif "_" in filename:
-                cust_specs = {}
-                try:
-                    if os.path.exists("app/data/cover_customizations.json"):
-                        with open("app/data/cover_customizations.json", "r", encoding="utf-8") as cf:
-                            cust_all = json.load(cf)
-                            cust_specs = cust_all.get(possible_sku) or {}
-                except Exception:
-                    pass
+            elif "_" in safe_fn:
+                cust_all = load_json_store("cover_customizations.json", default=dict)
+                cust_specs = cust_all.get(possible_sku) or {} if isinstance(cust_all, dict) else {}
                 matched_entry = {
                     "sku": possible_sku,
-                    "template_type": "standard" if "_standard_" in filename else "auto_spec",
-                    "shop_name": "BIGPOWER TOOLS" if "bigpower" in filename.lower() else "MEGATOOL",
+                    "template_type": "standard" if "_standard_" in safe_fn else "auto_spec",
+                    "shop_name": "BIGPOWER TOOLS" if "bigpower" in safe_fn.lower() else "MEGATOOL",
                     "specs": cust_specs
                 }
 
@@ -222,64 +251,49 @@ def serve_cover_image(filename: str):
             raw_url = matched_entry.get("image_url")
             try:
                 specs = matched_entry.get("specs", {})
-                sku = matched_entry.get("sku") or _extract_sku_from_cover_filename(filename)
+                sku = matched_entry.get("sku") or _extract_sku_from_cover_filename(safe_fn)
                 if not raw_url:
-                    from app.ktw_service import get_product_detail, extract_product_images
                     ktw_det = get_product_detail(sku) or {}
                     imgs = extract_product_images(ktw_det)
                     raw_url = imgs[0] if imgs else None
 
                 if raw_url:
                     os.makedirs(os.path.dirname(file_path), exist_ok=True)
-                    from app.image_service import generate_cover
-                    from app.ktw_service import clean_brand_name
                     brand = matched_entry.get("brand") or clean_brand_name(None, sku)
-                    with _COVER_HEAL_SEMAPHORE:
-                        generate_cover(
-                            raw_url,
-                            file_path,
-                            brand=brand,
-                            sku=sku,
-                            badge_text=matched_entry.get("badge_text", "มีสต็อกพร้อมส่งทันที"),
-                            shop_name=matched_entry.get("shop_name", "MEGATOOL"),
-                            overwrite=True,
-                            template_type=matched_entry.get("template_type", "auto_spec"),
-                            custom_model=specs.get("custom_model"),
-                            custom_category=specs.get("custom_category"),
-                            custom_hero_pills=specs.get("custom_hero_pills"),
-                            custom_spec_cards=specs.get("custom_spec_cards"),
-                            custom_trust_s1=specs.get("custom_trust_s1"),
-                            custom_trust_s2=specs.get("custom_trust_s2")
-                        )
-                        try:
-                            import gc
-                            from app.image_service import _HERO_PRODUCT_CACHE, _RAW_IMG_CACHE
-                            _HERO_PRODUCT_CACHE.clear()
-                            _RAW_IMG_CACHE.clear()
-                            gc.collect()
-                        except Exception:
-                            pass
+                    generate_cover(
+                        raw_url,
+                        file_path,
+                        brand=brand,
+                        sku=sku,
+                        badge_text=matched_entry.get("badge_text", "มีสต็อกพร้อมส่งทันที"),
+                        shop_name=matched_entry.get("shop_name", "MEGATOOL"),
+                        overwrite=True,
+                        template_type=matched_entry.get("template_type", "auto_spec"),
+                        custom_model=specs.get("custom_model"),
+                        custom_category=specs.get("custom_category"),
+                        custom_hero_pills=specs.get("custom_hero_pills"),
+                        custom_spec_cards=specs.get("custom_spec_cards"),
+                        custom_trust_s1=specs.get("custom_trust_s1"),
+                        custom_trust_s2=specs.get("custom_trust_s2")
+                    )
+                    clear_image_caches()
+                    gc.collect()
                     if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
-                        # Queue permanent CDN upload so future restarts never need to re-generate this cover
                         if not matched_entry.get("cdn_url"):
                             try:
-                                _enqueue_batch_cdn_uploads([(file_path, sku, clean_target)], "shop_1")
-                            except Exception:
-                                pass
+                                _enqueue_batch_cdn_uploads([(file_path, sku, clean_target)], None)
+                            except Exception as e_q:
+                                print(f"Queue CDN backfill warning for {safe_fn}: {e_q}")
                         return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
             except Exception as e:
-                print(f"Auto-heal cover {filename} failed:", e)
+                print(f"Auto-heal cover {safe_fn} failed:", e)
 
-            # Fallback to CDN redirect if available so image NEVER fails to open
             cdn_u = matched_entry.get("cdn_url")
-            if cdn_u and str(cdn_u).startswith("http") and filename not in str(cdn_u):
-                from fastapi.responses import RedirectResponse
+            if cdn_u and str(cdn_u).startswith("http") and "onrender.com" not in str(cdn_u) and safe_fn not in str(cdn_u):
                 return RedirectResponse(cdn_u, status_code=302)
 
-            # Bulletproof fallback: Redirect to original KTW image URL so browser never shows broken icon!
             raw_fallback = matched_entry.get("image_url") or raw_url
-            if raw_fallback and str(raw_fallback).startswith("http"):
-                from fastapi.responses import RedirectResponse
+            if raw_fallback and str(raw_fallback).startswith("http") and "onrender.com" not in str(raw_fallback):
                 return RedirectResponse(raw_fallback, status_code=302)
 
     raise HTTPException(status_code=404, detail="Cover not found")
@@ -320,21 +334,24 @@ class LoginRequest(BaseModel):
     remember_me: Optional[bool] = True
 
 @app.post("/api/login")
-def api_login(req: LoginRequest, response: Response):
+def api_login(req: LoginRequest, request: Request, response: Response):
     user = verify_user(req.email, req.password)
     if not user:
         raise HTTPException(status_code=401, detail="อีเมลหรือรหัสผ่านไม่ถูกต้อง")
     
     token = create_token(user, remember_me=bool(req.remember_me))
     max_age = (30 * 24 * 3600) if req.remember_me else (24 * 3600)
-    
+    is_https = (
+        request.headers.get("x-forwarded-proto", "").lower() == "https"
+        or request.url.scheme == "https"
+    )
     response.set_cookie(
         key="megatool_token",
         value=token,
         max_age=max_age,
         httponly=True,
         samesite="lax",
-        secure=False
+        secure=is_https
     )
     return {
         "success": True,
@@ -373,7 +390,7 @@ def api_save_shop(shop_data: dict, request: Request, authorization: Optional[str
     return {"success": True, "shop": updated}
 
 @app.get("/api/listed")
-def api_get_listed(shop_id: Optional[str] = Query("shop_1")):
+def api_get_listed(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
     items = get_all_listed(shop_id=shop_id or "shop_1")
     for item in items.values():
         if not item.get("ktw_url"):
@@ -381,7 +398,7 @@ def api_get_listed(shop_id: Optional[str] = Query("shop_1")):
     return {"items": list(items.values()), "total": len(items), "shop_id": shop_id}
 
 @app.post("/api/listed/sync-now")
-def api_sync_listed_now(shop_id: Optional[str] = Query("shop_1")):
+def api_sync_listed_now(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
     items = get_all_listed(shop_id=shop_id or "shop_1", refresh_stock=True, force_sync_blocking=True)
     items_list = list(items.values())
     out_of_stock = sum(1 for x in items_list if x.get("stock_alert") == "out_of_stock")
@@ -522,164 +539,157 @@ class SaveCartRequest(BaseModel):
     items: List[dict]
 
 @app.get("/api/cart")
-def api_get_cart(shop_id: Optional[str] = Query("shop_1")):
-    cart_file = "app/data/cart.json"
-    if os.path.exists(cart_file):
-        try:
-            import json
-            from app.ktw_service import DEALER_MASTER_COSTS
-            from app.seo_service import build_shopee_seo_title
-            custom_titles_db = get_all_custom_shopee_titles()
-            with open(cart_file, "r", encoding="utf-8") as f:
-                cdata = json.load(f)
-            items = cdata.get(shop_id, [])
-            listed_map = get_all_listed(shop_id=shop_id or "shop_1", refresh_stock=False)
-            from app.ktw_service import get_product_detail, extract_product_images, prefetch_product_details
+def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
+    sid = shop_id or "shop_1"
+    try:
+        from app.ktw_service import DEALER_MASTER_COSTS, get_cached_product_detail, prefetch_product_details
+        from app.seo_service import build_recommended_seo_title_from_detail
+        custom_titles_db = get_all_custom_shopee_titles(shop_id=sid)
+        custom_titles_low = {k.strip().lower(): v for k, v in custom_titles_db.items() if isinstance(v, dict)}
+        cdata = load_json_store("cart.json", default=dict)
+        if not isinstance(cdata, dict):
+            return {"success": True, "items": []}
+        items = cdata.get(sid, [])
+        if not isinstance(items, list):
+            items = []
+        listed_map = get_all_listed(shop_id=sid, refresh_stock=False)
 
-            def _img_basename(u: str) -> str:
-                return str(u or "").split("?")[0].rstrip("/").split("/")[-1].lower()
+        def _img_basename(u: str) -> str:
+            return str(u or "").split("?")[0].rstrip("/").split("/")[-1].lower()
 
-            def _has_broken_or_dup_imgs(img_list) -> bool:
-                if not img_list or not isinstance(img_list, list):
-                    return True
-                fns = [_img_basename(u) for u in img_list if u]
-                if not fns:
-                    return True
-                # Detect KTW search's 4-resolution duplicate bug (e.g. 4x same "-1.jpg" filename)
-                if len(set(fns)) < len(fns):
-                    return True
-                # If only 1 distinct KTW angle was stored from search, upgrade to full multi-angle gallery
-                if len(set(fns)) <= 1 and all("shop.ktw.co.th" in str(u) for u in img_list if u):
-                    return True
-                return False
+        def _has_broken_or_dup_imgs(img_list) -> bool:
+            if not img_list or not isinstance(img_list, list):
+                return True
+            fns = [_img_basename(u) for u in img_list if u]
+            if not fns:
+                return True
+            if len(set(fns)) < len(fns):
+                return True
+            if len(set(fns)) <= 1 and all("shop.ktw.co.th" in str(u) for u in img_list if u):
+                return True
+            return False
 
-            # Only fetch KTW product details for items missing cost_price or having missing/duplicate images
-            need_detail_skus = [
-                (it.get("sku") or "").strip()
-                for it in items
-                if isinstance(it, dict) and (it.get("sku") or "").strip() and (
-                    float(it.get("cost_price") or 0) <= 0
-                    or _has_broken_or_dup_imgs(it.get("all_images"))
-                    or _has_broken_or_dup_imgs(it.get("selected_images"))
-                )
-            ]
-            if need_detail_skus:
-                prefetch_product_details(need_detail_skus)
-            # Load online image orders database
-            orders_file = "app/data/image_orders.json"
+        need_detail_skus = [
+            (it.get("sku") or "").strip()
+            for it in items
+            if isinstance(it, dict) and (it.get("sku") or "").strip() and (
+                float(it.get("cost_price") or 0) <= 0
+                or _has_broken_or_dup_imgs(it.get("all_images"))
+                or (_has_broken_or_dup_imgs(it.get("selected_images")) and not it.get("excluded_indices"))
+            )
+        ]
+        if need_detail_skus:
+            prefetch_product_details(need_detail_skus)
+
+        image_orders_db = load_json_store("image_orders.json", default=dict)
+        if not isinstance(image_orders_db, dict):
             image_orders_db = {}
-            if os.path.exists(orders_file):
-                try:
-                    with open(orders_file, "r", encoding="utf-8") as f:
-                        image_orders_db = json.load(f)
-                except Exception:
-                    pass
 
-            need_detail_set = set(need_detail_skus)
-            cost_changed = False
-            for it in items:
-                sku = (it.get("sku") or "").strip()
-                # Ensure default template is always True (MEGATOOL frame by default)
-                if it.get("use_template") is None:
-                    it["use_template"] = True
-                if "unframed_images" not in it or it.get("unframed_images") is None:
-                    it["unframed_images"] = []
-                if not it.get("template_type"):
-                    it["template_type"] = "auto_spec"
+        need_detail_set = set(need_detail_skus)
+        cost_changed = False
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            sku = (it.get("sku") or "").strip()
+            if it.get("use_template") is None:
+                it["use_template"] = True
+            if "unframed_images" not in it or it.get("unframed_images") is None:
+                it["unframed_images"] = []
+            if not it.get("template_type"):
+                it["template_type"] = "auto_spec"
 
-                # Ensure all_images and selected_images respect online custom image order and never duplicate KTW resolution variants
-                detail = (get_product_detail(sku) or {}) if sku in need_detail_set else {}
-                raw_imgs = extract_product_images(detail) if detail else list(it.get("all_images") or [])
-                saved_order = it.get("custom_image_order") or image_orders_db.get(sku)
-                if saved_order and isinstance(saved_order, list):
-                    it["custom_image_order"] = saved_order
-                    if raw_imgs:
-                        raw_imgs.sort(key=lambda u: saved_order.index(u) if u in saved_order else 999)
-
+            detail = (get_product_detail(sku) or {}) if sku in need_detail_set else (get_cached_product_detail(sku) or {})
+            raw_imgs = extract_product_images(detail) if (detail and sku in need_detail_set) else list(it.get("all_images") or [])
+            saved_order = it.get("custom_image_order") or image_orders_db.get(sku)
+            if saved_order and isinstance(saved_order, list):
+                it["custom_image_order"] = saved_order
                 if raw_imgs:
-                    had_dup_all = _has_broken_or_dup_imgs(it.get("all_images"))
-                    had_dup_sel = _has_broken_or_dup_imgs(it.get("selected_images"))
-                    it["all_images"] = raw_imgs
-                    it["images"] = raw_imgs
-                    cand_cover = it.get("cdn_url") or it.get("selected_image") or ""
-                    is_custom_cover = bool(cand_cover and ("iili.io" in cand_cover or "/static/covers/" in cand_cover or "_preview" in cand_cover))
-                    curr_sel = it.get("selected_images") or []
-                    if had_dup_all or had_dup_sel or not curr_sel or (len(curr_sel) <= 2 and len(raw_imgs) > 1):
-                        if is_custom_cover:
-                            it["selected_image"] = cand_cover
-                            it["image"] = cand_cover
-                            it["selected_images"] = [cand_cover] + [u for u in raw_imgs if u != cand_cover]
-                        else:
-                            it["selected_image"] = raw_imgs[0]
-                            it["image"] = raw_imgs[0]
-                            it["selected_images"] = list(raw_imgs)
-                        cost_changed = True
-                raw_ktw = (it.get("ktw_name") or it.get("name") or sku).strip()
-                it["ktw_name"] = raw_ktw
-                rec_seo = build_shopee_seo_title(
-                    it.get("brand") or "",
-                    raw_ktw,
-                    sku,
-                    is_variation_group=False
-                )
-                it["recommended_seo_title"] = rec_seo
-                saved_t = (custom_titles_db.get(sku) or {}).get("title")
-                if saved_t and saved_t.strip() != raw_ktw and saved_t.strip() != rec_seo:
-                    it["shopee_title"] = saved_t.strip()
-                    it["has_custom_seo_title"] = True
-                else:
-                    it["shopee_title"] = rec_seo
-                    it["has_custom_seo_title"] = False
-                if not it.get("cost_price") or float(it.get("cost_price") or 0) <= 0:
-                    pr = detail.get("price") if isinstance(detail, dict) else None
-                    ktw_cost = float(pr.get("value") or 0) if isinstance(pr, dict) else 0.0
-                    if ktw_cost > 0:
-                        it["cost_price"] = round(ktw_cost, 2)
-                        cost_changed = True
-                    elif sku.upper() in DEALER_MASTER_COSTS:
-                        it["cost_price"] = DEALER_MASTER_COSTS[sku.upper()]["cost"]
-                        cost_changed = True
-                    elif sku in listed_map and listed_map[sku].get("cost_price"):
-                        it["cost_price"] = listed_map[sku]["cost_price"]
-                        cost_changed = True
+                    raw_imgs.sort(key=lambda u: saved_order.index(u) if u in saved_order else 999)
 
-            # Also populate permanent Cloudflare cdn_url from saved_covers.json so cart thumbnails load instantaneously even after Render restarts
-            sc_for_cart = _load_saved_covers_db()
-            for it in items:
-                if not isinstance(it, dict):
-                    continue
-                s_k = (it.get("sku") or "").strip()
-                sel_k = str(it.get("selected_image") or "").split("?")[0]
-                if s_k and not it.get("cdn_url") and "/static/covers/" in sel_k:
-                    for sc_e in (sc_for_cart.get(s_k) or []):
-                        if isinstance(sc_e, dict) and str(sc_e.get("url") or "").split("?")[0] == sel_k and sc_e.get("cdn_url"):
-                            it["cdn_url"] = sc_e["cdn_url"]
-                            cost_changed = True
-                            break
+            if raw_imgs:
+                had_dup_all = _has_broken_or_dup_imgs(it.get("all_images"))
+                had_dup_sel = _has_broken_or_dup_imgs(it.get("selected_images"))
+                has_exclusions = bool(it.get("excluded_indices"))
+                it["all_images"] = raw_imgs
+                it["images"] = raw_imgs
+                cand_cover = it.get("cdn_url") or it.get("selected_image") or ""
+                is_custom_cover = bool(cand_cover and ("iili.io" in cand_cover or "/static/covers/" in cand_cover or "_preview" in cand_cover))
+                curr_sel = it.get("selected_images") or []
+                # Respect explicit excluded_indices — never resurrect images the user intentionally excluded!
+                if not has_exclusions and (had_dup_all or had_dup_sel or not curr_sel or (len(curr_sel) <= 2 and len(raw_imgs) > 1)):
+                    if is_custom_cover:
+                        it["selected_image"] = cand_cover
+                        it["image"] = cand_cover
+                        it["selected_images"] = [cand_cover] + [u for u in raw_imgs if u != cand_cover]
+                    else:
+                        it["selected_image"] = raw_imgs[0]
+                        it["image"] = raw_imgs[0]
+                        it["selected_images"] = list(raw_imgs)
+                    cost_changed = True
 
-            if cost_changed:
-                cdata[shop_id or "shop_1"] = items
-                save_json_store("cart.json", cdata)
+            raw_ktw = (it.get("ktw_name") or it.get("name") or sku).strip()
+            it["ktw_name"] = raw_ktw
+            rec_seo = build_recommended_seo_title_from_detail(
+                sku, detail=detail or None, brand=it.get("brand") or "", raw_name=raw_ktw, is_variation_group=False
+            )
+            if not detail and it.get("recommended_seo_title") and len(it["recommended_seo_title"]) > len(rec_seo):
+                rec_seo = it["recommended_seo_title"]
+            it["recommended_seo_title"] = rec_seo
+            saved_entry = custom_titles_db.get(sku) or custom_titles_low.get(sku.lower())
+            saved_t = (saved_entry or {}).get("title") if isinstance(saved_entry, dict) else None
+            if saved_t and saved_t.strip() != raw_ktw and saved_t.strip() != rec_seo:
+                it["shopee_title"] = saved_t.strip()
+                it["has_custom_seo_title"] = True
+            else:
+                it["shopee_title"] = rec_seo
+                it["has_custom_seo_title"] = False
 
-            return {"success": True, "items": items}
-        except Exception as e:
-            print("Error reading cart.json:", e)
-    return {"success": True, "items": []}
+            if not it.get("cost_price") or float(it.get("cost_price") or 0) <= 0:
+                pr = detail.get("price") if isinstance(detail, dict) else None
+                ktw_cost = float(pr.get("value") or 0) if isinstance(pr, dict) else 0.0
+                if ktw_cost > 0:
+                    it["cost_price"] = round(ktw_cost, 2)
+                    cost_changed = True
+                elif sku.upper() in DEALER_MASTER_COSTS:
+                    it["cost_price"] = DEALER_MASTER_COSTS[sku.upper()]["cost"]
+                    cost_changed = True
+                elif sku in listed_map and listed_map[sku].get("cost_price"):
+                    it["cost_price"] = listed_map[sku]["cost_price"]
+                    cost_changed = True
+
+        sc_for_cart = _load_saved_covers_db()
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            s_k = (it.get("sku") or "").strip()
+            sel_k = str(it.get("selected_image") or "").split("?")[0]
+            if s_k and not it.get("cdn_url") and "/static/covers/" in sel_k:
+                for sc_e in (sc_for_cart.get(s_k) or []):
+                    if isinstance(sc_e, dict) and str(sc_e.get("url") or "").split("?")[0] == sel_k and sc_e.get("cdn_url"):
+                        it["cdn_url"] = sc_e["cdn_url"]
+                        cost_changed = True
+                        break
+
+        if cost_changed:
+            with get_store_lock("cart.json"):
+                fresh_cdata = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+                if not isinstance(fresh_cdata, dict):
+                    fresh_cdata = {}
+                fresh_cdata[sid] = items
+                save_json_store("cart.json", fresh_cdata)
+
+        return {"success": True, "items": items}
+    except Exception as e:
+        print("Error reading cart.json:", e)
+        raise HTTPException(status_code=500, detail=f"Error reading cart: {e}")
 
 @app.post("/api/cart")
-def api_save_cart(req: SaveCartRequest):
-    cart_file = "app/data/cart.json"
-    cdata = {}
-    if os.path.exists(cart_file):
-        try:
-            import json
-            with open(cart_file, "r", encoding="utf-8") as f:
-                cdata = json.load(f)
-        except Exception:
-            cdata = {}
+def api_save_cart(req: SaveCartRequest, user: dict = Depends(require_auth)):
     sid = req.shop_id or "shop_1"
-    # Preserve permanent Cloudflare CDN URLs from saved_covers.json so client saves never erase cdn_url back to None
     try:
+        from app.seo_service import build_recommended_seo_title_from_detail
+        from app.ktw_service import get_cached_product_detail
+
         sc_db = _load_saved_covers_db()
         for it in (req.items or []):
             if not isinstance(it, dict):
@@ -691,45 +701,47 @@ def api_save_cart(req: SaveCartRequest):
                     if isinstance(sc_e, dict) and str(sc_e.get("url") or "").split("?")[0] == sel_i and sc_e.get("cdn_url"):
                         it["cdn_url"] = sc_e["cdn_url"]
                         break
-    except Exception:
-        pass
-    cdata[sid] = req.items
-    try:
-        import json
-        from app.seo_service import build_shopee_seo_title
-        save_json_store("cart.json", cdata)
-        # Also persist any customized shopee_title in cart items into shopee_custom_titles.json
-        # Online Image Orders Sync: persist any custom image orders from cart items
-        orders_file = "app/data/image_orders.json"
-        orders_db = {}
-        if os.path.exists(orders_file):
-            try:
-                with open(orders_file, "r", encoding="utf-8") as f:
-                    orders_db = json.load(f)
-            except Exception:
-                pass
-        orders_changed = False
-        for it in (req.items or []):
-            if isinstance(it, dict):
-                sku = (it.get("sku") or "").strip()
-                if sku and it.get("custom_image_order") and isinstance(it["custom_image_order"], list):
-                    if orders_db.get(sku) != it["custom_image_order"]:
-                        orders_db[sku] = it["custom_image_order"]
-                        orders_changed = True
-        if orders_changed:
-            try:
+
+        with get_store_lock("cart.json"):
+            cdata = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+            if not isinstance(cdata, dict):
+                cdata = {}
+            cdata[sid] = req.items
+            save_json_store("cart.json", cdata)
+
+        # Online Image Orders Sync
+        with get_store_lock("image_orders.json"):
+            orders_db = load_json_store("image_orders.json", default=dict, raise_on_corrupt=True)
+            if not isinstance(orders_db, dict):
+                orders_db = {}
+            orders_changed = False
+            for it in (req.items or []):
+                if isinstance(it, dict):
+                    sku = (it.get("sku") or "").strip()
+                    if sku and it.get("custom_image_order") and isinstance(it["custom_image_order"], list):
+                        if orders_db.get(sku) != it["custom_image_order"]:
+                            orders_db[sku] = it["custom_image_order"]
+                            orders_changed = True
+            if orders_changed:
                 save_json_store("image_orders.json", orders_db)
-            except Exception:
-                pass
 
         for it in (req.items or []):
             if isinstance(it, dict):
                 sku = (it.get("sku") or "").strip()
                 s_title = (it.get("shopee_title") or "").strip()
                 raw_n = (it.get("ktw_name") or it.get("name") or "").strip()
-                rec_seo = build_shopee_seo_title(it.get("brand") or "", raw_n or sku, sku, is_variation_group=False)
-                if sku and s_title and s_title != raw_n and s_title != rec_seo:
-                    save_custom_shopee_title(sku, s_title, source="cart_sync")
+                if not sku or not s_title or s_title == raw_n:
+                    continue
+                det_c = get_cached_product_detail(sku)
+                rec_seo = it.get("recommended_seo_title") or build_recommended_seo_title_from_detail(
+                    sku, detail=det_c, brand=it.get("brand") or "", raw_name=raw_n or sku, is_variation_group=False
+                )
+                if s_title == rec_seo:
+                    # User reverted back to recommended SEO title -> remove stale custom override
+                    if get_custom_shopee_title(sku, shop_id=sid):
+                        delete_custom_shopee_title(sku, shop_id=sid)
+                else:
+                    save_custom_shopee_title(sku, s_title, source="cart_sync", shop_id=sid)
         return {"success": True, "saved_count": len(req.items)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -739,89 +751,93 @@ class ClearCartCoversRequest(BaseModel):
     skus: Optional[List[str]] = None
 
 @app.post("/api/cart/clear-edited-covers")
-def api_clear_cart_edited_covers(req: ClearCartCoversRequest):
-    """Deletes ONLY edited cover images (saved_covers + cover URL refs) for items in the cart.
+def api_clear_cart_edited_covers(req: ClearCartCoversRequest, user: dict = Depends(require_auth)):
+    """Deletes ONLY edited cover images (saved_covers + cover disk files + CDN cache entries) for items in the cart.
     Preserves ALL cart items, SEO titles, prices, costs, raw KTW angle photos, and per-image settings."""
-    cart_file = "app/data/cart.json"
     sid = req.shop_id or "shop_1"
-    cdata = {}
-    if os.path.exists(cart_file):
-        try:
-            with open(cart_file, "r", encoding="utf-8") as f:
-                cdata = json.load(f)
-        except Exception:
-            cdata = {}
-    items = cdata.get(sid, []) if isinstance(cdata, dict) else []
+    with get_store_lock("cart.json"):
+        cdata = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+        items = cdata.get(sid, []) if isinstance(cdata, dict) else []
 
-    target_skus = []
-    if req.skus:
-        target_skus = list(dict.fromkeys(str(s).strip() for s in req.skus if str(s).strip()))
-    else:
-        target_skus = list(dict.fromkeys(str(it.get("sku") or "").strip() for it in items if isinstance(it, dict) and it.get("sku")))
-
-    if not target_skus:
-        return {"success": True, "cleared_skus": [], "cleared_covers": 0, "reset_map": {}}
-
-    # 1. Remove edited covers ONLY for cart SKUs from saved_covers.json (+ delete local disk files)
-    db = _load_saved_covers_db()
-    cleared_covers = 0
-    cleared_skus = []
-    for sku in target_skus:
-        entries = db.get(sku)
-        if entries:
-            cleared_covers += len(entries)
-            for entry in entries:
-                u = (entry.get("url") if isinstance(entry, dict) else str(entry)) or ""
-                if "/static/covers/" in u:
-                    fname = u.split("/static/covers/")[-1].split("?")[0]
-                    fpath = os.path.join("app/static/covers", fname)
-                    if os.path.exists(fpath):
-                        try:
-                            os.remove(fpath)
-                        except Exception:
-                            pass
-            del db[sku]
-            cleared_skus.append(sku)
-    if cleared_skus:
-        _save_saved_covers_db(db)
-
-    # 2. Reset ONLY selected_image / cdn_url / edited cover URLs inside cart.json items (NEVER touch titles/prices/raw photos!)
-    def _is_edited_cover_url(u):
-        s = str(u or "")
-        return ("/static/covers/" in s) or ("iili.io/" in s) or ("uguu.se/" in s)
-
-    reset_map = {}
-    target_set = set(target_skus)
-    cart_changed = False
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        sku = str(it.get("sku") or "").strip()
-        if sku not in target_set:
-            continue
-        raw_pool = [u for u in (it.get("all_images") or []) if u and not _is_edited_cover_url(u)]
-        if not raw_pool:
-            raw_pool = [u for u in (it.get("selected_images") or []) if u and not _is_edited_cover_url(u)]
-        raw_first = raw_pool[0] if raw_pool else (it.get("image") if not _is_edited_cover_url(it.get("image")) else "")
-        if isinstance(it.get("selected_images"), list):
-            cleaned_sel = [u for u in it["selected_images"] if u and not _is_edited_cover_url(u)]
-            if not cleaned_sel and raw_pool:
-                cleaned_sel = raw_pool[:9]
-            it["selected_images"] = cleaned_sel
-        if raw_first:
-            it["selected_image"] = raw_first
+        target_skus = []
+        if req.skus:
+            target_skus = list(dict.fromkeys(str(s).strip() for s in req.skus if str(s).strip()))
         else:
-            it.pop("selected_image", None)
-        it.pop("cdn_url", None)
-        reset_map[sku] = raw_first
-        cart_changed = True
+            target_skus = list(dict.fromkeys(str(it.get("sku") or "").strip() for it in items if isinstance(it, dict) and it.get("sku")))
 
-    if cart_changed:
-        cdata[sid] = items
-        try:
+        if not target_skus:
+            return {"success": True, "cleared_skus": [], "cleared_covers": 0, "reset_map": {}}
+
+        # 1. Remove edited covers ONLY for cart SKUs from saved_covers.json (+ delete local disk files + purge CDN cache!)
+        db = _load_saved_covers_db(raise_on_corrupt=True)
+        cleared_covers = 0
+        cleared_skus = []
+        fnames_to_invalidate = []
+        urls_to_invalidate = []
+        for sku in target_skus:
+            entries = db.get(sku)
+            if entries:
+                cleared_covers += len(entries)
+                for entry in entries:
+                    u = (entry.get("url") if isinstance(entry, dict) else str(entry)) or ""
+                    cu = (entry.get("cdn_url") if isinstance(entry, dict) else "") or ""
+                    if cu:
+                        urls_to_invalidate.append(cu)
+                    if "/static/covers/" in u:
+                        fname = os.path.basename(u.split("/static/covers/")[-1].split("?")[0])
+                        if fname:
+                            fnames_to_invalidate.append(fname)
+                            fpath = _safe_cover_path(fname)
+                            if fpath and os.path.exists(fpath):
+                                try:
+                                    os.remove(fpath)
+                                except OSError as e_rm:
+                                    print(f"Warning removing cover {fname}: {e_rm}")
+                del db[sku]
+                cleared_skus.append(sku)
+        if cleared_skus:
+            _save_saved_covers_db(db)
+
+        if fnames_to_invalidate or urls_to_invalidate:
+            invalidate_cdn_cache(filenames=fnames_to_invalidate, url_matches=urls_to_invalidate, flush_db=True)
+
+        # 2. Reset ONLY selected_image / image / cdn_url / edited cover URLs inside cart.json items
+        def _is_edited_cover_url(u):
+            s = str(u or "")
+            return ("/static/covers/" in s) or ("iili.io/" in s) or ("uguu.se/" in s)
+
+        reset_map = {}
+        target_set = set(target_skus)
+        cart_changed = False
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            sku = str(it.get("sku") or "").strip()
+            if sku not in target_set:
+                continue
+            raw_pool = [u for u in (it.get("all_images") or []) if u and not _is_edited_cover_url(u)]
+            if not raw_pool:
+                raw_pool = [u for u in (it.get("selected_images") or []) if u and not _is_edited_cover_url(u)]
+            raw_first = raw_pool[0] if raw_pool else (it.get("image") if not _is_edited_cover_url(it.get("image")) else "")
+            if isinstance(it.get("selected_images"), list):
+                cleaned_sel = [u for u in it["selected_images"] if u and not _is_edited_cover_url(u)]
+                if not cleaned_sel and raw_pool:
+                    cleaned_sel = raw_pool[:9]
+                it["selected_images"] = cleaned_sel
+            if raw_first:
+                it["selected_image"] = raw_first
+                it["image"] = raw_first
+            else:
+                it.pop("selected_image", None)
+                if _is_edited_cover_url(it.get("image")):
+                    it["image"] = ""
+            it.pop("cdn_url", None)
+            reset_map[sku] = raw_first
+            cart_changed = True
+
+        if cart_changed:
+            cdata[sid] = items
             save_json_store("cart.json", cdata)
-        except Exception as ce:
-            print("[clear-edited-covers] save cart error:", ce)
 
     return {
         "success": True,
@@ -832,63 +848,73 @@ def api_clear_cart_edited_covers(req: ClearCartCoversRequest):
 
 class RefreshCartSeoRequest(BaseModel):
     shop_id: Optional[str] = "shop_1"
+    force: Optional[bool] = False
 
 @app.post("/api/cart/refresh-seo-titles")
-def api_refresh_cart_seo_titles(req: RefreshCartSeoRequest):
-    """Regenerates Top-Seller Shopee SEO titles for all items in the cart (1-Click) without touching images or prices."""
-    from app.seo_service import build_shopee_seo_title
-    from app.ktw_service import prefetch_product_details, get_product_detail, clean_brand_name
-    cart_file = "app/data/cart.json"
+def api_refresh_cart_seo_titles(req: RefreshCartSeoRequest, user: dict = Depends(require_auth)):
+    """Regenerates Top-Seller Shopee SEO titles for cart items (1-Click).
+    Preserves user manually-edited custom titles unless force=True."""
+    from app.seo_service import build_recommended_seo_title_from_detail
+    from app.ktw_service import prefetch_product_details
+    from app.title_service import get_custom_shopee_entry
+
     sid = req.shop_id or "shop_1"
-    cdata = {}
-    if os.path.exists(cart_file):
+    with get_store_lock("cart.json"):
+        cdata = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+        items = cdata.get(sid, []) if isinstance(cdata, dict) else []
+        if not items:
+            return {"success": True, "updated": 0, "skipped_manual": 0, "titles": {}}
+
+        skus = [str(it.get("sku") or "").strip() for it in items if isinstance(it, dict) and it.get("sku")]
         try:
-            with open(cart_file, "r", encoding="utf-8") as f:
-                cdata = json.load(f)
-        except Exception:
-            cdata = {}
-    items = cdata.get(sid, []) if isinstance(cdata, dict) else []
-    if not items:
-        return {"success": True, "updated": 0, "titles": {}}
+            prefetch_product_details(skus)
+        except Exception as e_pf:
+            print("[cart-seo-refresh] prefetch warning:", e_pf)
 
-    skus = [str(it.get("sku") or "").strip() for it in items if isinstance(it, dict) and it.get("sku")]
-    try:
-        prefetch_product_details(skus)
-    except Exception:
-        pass
+        _MANUAL_SOURCES = {"manual", "manual_lock", "listed_save", "cover_modal", "cart_edit", "cart_sync", "shopee_excel_import"}
+        titles_map = {}
+        updated = 0
+        skipped_manual = 0
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            sku = str(it.get("sku") or "").strip()
+            if not sku:
+                continue
+            det = get_product_detail(sku) or {}
+            raw_name = (det.get("name") or it.get("ktw_name") or it.get("name") or sku).strip()
+            new_seo = build_recommended_seo_title_from_detail(
+                sku, detail=det, brand=it.get("brand") or "", raw_name=raw_name, is_variation_group=False
+            )
+            it["recommended_seo_title"] = new_seo
+            if raw_name and not it.get("ktw_name"):
+                it["ktw_name"] = raw_name
 
-    titles_map = {}
-    updated = 0
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        sku = str(it.get("sku") or "").strip()
-        if not sku:
-            continue
-        det = get_product_detail(sku) or {}
-        brand = clean_brand_name(det.get("manufacturer") or it.get("brand"), sku)
-        raw_name = (det.get("name") or it.get("ktw_name") or it.get("name") or sku).strip()
-        war = (det.get("warrenty") or "").strip()
-        desc_raw = (det.get("description") or "")
-        new_seo = build_shopee_seo_title(brand, raw_name, sku=sku, is_variation_group=False, warranty=war, description=desc_raw)
-        it["shopee_title"] = new_seo
-        it["recommended_seo_title"] = new_seo
-        if raw_name and not it.get("ktw_name"):
-            it["ktw_name"] = raw_name
-        titles_map[sku] = new_seo
-        updated += 1
-        try:
-            save_custom_shopee_title(sku, new_seo, source="batch_seo_v2")
-        except Exception:
-            pass
+            existing_entry = get_custom_shopee_entry(sku, shop_id=sid)
+            is_user_manual = bool(
+                existing_entry
+                and (existing_entry.get("source") in _MANUAL_SOURCES)
+                and str(existing_entry.get("title") or "").strip()
+            )
+            if is_user_manual and not req.force:
+                # Iron Rule #1: Do NOT overwrite user-edited SEO title!
+                it["shopee_title"] = str(existing_entry["title"]).strip()
+                it["has_custom_seo_title"] = True
+                titles_map[sku] = it["shopee_title"]
+                skipped_manual += 1
+                continue
 
-    cdata[sid] = items
-    try:
+            it["shopee_title"] = new_seo
+            it["has_custom_seo_title"] = False
+            titles_map[sku] = new_seo
+            updated += 1
+            if existing_entry:
+                delete_custom_shopee_title(sku, shop_id=sid)
+
+        cdata[sid] = items
         save_json_store("cart.json", cdata)
-    except Exception as e:
-        print("[cart-seo-refresh] save cart error:", e)
 
-    return {"success": True, "updated": updated, "titles": titles_map}
+    return {"success": True, "updated": updated, "skipped_manual": skipped_manual, "preserved_custom": skipped_manual, "titles": titles_map}
 
 class SyncCartCostsRequest(BaseModel):
     shop_id: Optional[str] = "shop_1"
@@ -896,17 +922,10 @@ class SyncCartCostsRequest(BaseModel):
     force: Optional[bool] = False
 
 @app.post("/api/cart/sync-ktw-costs")
-def api_sync_cart_ktw_costs(req: SyncCartCostsRequest):
+def api_sync_cart_ktw_costs(req: SyncCartCostsRequest, user: dict = Depends(require_auth)):
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    cart_file = "app/data/cart.json"
     sid = req.shop_id or "shop_1"
-    cdata = {}
-    if os.path.exists(cart_file):
-        try:
-            with open(cart_file, "r", encoding="utf-8") as f:
-                cdata = json.load(f)
-        except Exception:
-            cdata = {}
+    cdata = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
     items = cdata.get(sid, []) if isinstance(cdata, dict) else []
 
     target_skus = []
@@ -948,26 +967,30 @@ def api_sync_cart_ktw_costs(req: SyncCartCostsRequest):
                     results[s] = info
 
     updated = 0
-    if results and items:
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            sku = (it.get("sku") or "").strip()
-            info = results.get(sku)
-            if not info:
-                continue
-            if info.get("cost_price", 0) > 0:
-                it["cost_price"] = info["cost_price"]
-                updated += 1
-            if info.get("stock") is not None:
-                it["stock"] = info["stock"]
-        cdata[sid] = items
-        save_json_store("cart.json", cdata)
+    if results:
+        with get_store_lock("cart.json"):
+            cdata = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+            items = cdata.get(sid, []) if isinstance(cdata, dict) else []
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                sku = (it.get("sku") or "").strip()
+                info = results.get(sku)
+                if not info:
+                    continue
+                if info.get("cost_price", 0) > 0:
+                    it["cost_price"] = info["cost_price"]
+                    updated += 1
+                if info.get("stock") is not None:
+                    it["stock"] = info["stock"]
+            if items:
+                cdata[sid] = items
+                save_json_store("cart.json", cdata)
 
     return {"success": True, "updated": updated, "costs": results}
 
 @app.get("/api/dashboard/stats")
-def api_dashboard_stats(shop_id: Optional[str] = Query("shop_1")):
+def api_dashboard_stats(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
     return get_dashboard_summary(shop_id=shop_id or "shop_1")
 
 @app.get("/api/search")
@@ -980,14 +1003,15 @@ def api_search(
     exclude_spares: bool = Query(True, description="Filter out spare parts"),
     bestseller_only: bool = Query(False, description="Filter KTW bestseller items only"),
     exclude_listed: bool = Query(False, description="Filter out products already live on Shopee"),
+    shop_id: Optional[str] = Query("shop_1", description="Active shop ID"),
     page: int = Query(0, description="Page index"),
     page_size: int = Query(20, description="Page size")
 ):
+    sid = shop_id or "shop_1"
     user = get_current_user(request, authorization)
-    listed_map = get_all_listed()
+    listed_map = get_all_listed(shop_id=sid, refresh_stock=False)
     exclude_skus = set(listed_map.keys()) if exclude_listed else None
 
-    # Perform search with pre-filtered listed items
     data = search_products(
         query=q,
         brand=brand,
@@ -999,24 +1023,30 @@ def api_search(
         exclude_listed_skus=exclude_skus
     )
     
-    # Cost is visible when logged in, hidden otherwise
+    # Cost is visible ONLY when logged in — actually strip wholesale cost from JSON when unauthenticated!
     is_hidden = (user is None)
-    custom_titles_db = get_all_custom_shopee_titles()
-    from app.seo_service import build_shopee_seo_title
+    custom_titles_db = get_all_custom_shopee_titles(shop_id=sid)
+    custom_titles_low = {k.strip().lower(): v for k, v in custom_titles_db.items() if isinstance(v, dict)}
+    from app.seo_service import build_recommended_seo_title_from_detail
+    from app.ktw_service import get_cached_product_detail
     filtered_products = []
     for p in data.get("products", []):
+        p = dict(p)
         p["is_cost_hidden"] = is_hidden
+        if is_hidden:
+            p["price"] = None
+            p["cost_price"] = None
+            p["was_price"] = None
         sku = p.get("sku")
         raw_ktw = (p.get("name") or sku or "").strip()
         p["ktw_name"] = raw_ktw
-        rec_seo = build_shopee_seo_title(
-            p.get("brand") or p.get("manufacturer") or "",
-            raw_ktw,
-            sku or "",
-            is_variation_group=False
+        det_c = get_cached_product_detail(sku) if sku else None
+        rec_seo = build_recommended_seo_title_from_detail(
+            sku or "", detail=det_c, brand=p.get("brand") or p.get("manufacturer") or "", raw_name=raw_ktw, is_variation_group=False
         )
         p["recommended_seo_title"] = rec_seo
-        saved_custom_t = (custom_titles_db.get(sku) or {}).get("title") if sku else None
+        saved_entry = (custom_titles_db.get(sku) or custom_titles_low.get((sku or "").strip().lower())) if sku else None
+        saved_custom_t = (saved_entry or {}).get("title") if isinstance(saved_entry, dict) else None
         if saved_custom_t and saved_custom_t.strip() != raw_ktw and saved_custom_t.strip() != rec_seo:
             p["shopee_title"] = saved_custom_t.strip()
             p["has_custom_seo_title"] = True
@@ -1027,6 +1057,7 @@ def api_search(
         if sku in listed_map:
             p["is_listed"] = True
             p["shopee_url"] = listed_map[sku].get("shopee_url")
+            p["listed_price"] = listed_map[sku].get("price")
         else:
             p["is_listed"] = False
             p["shopee_url"] = None
@@ -1044,40 +1075,36 @@ def api_product(sku: str, request: Request, authorization: Optional[str] = Heade
     if not detail:
         raise HTTPException(status_code=404, detail="Product not found")
     user = get_current_user(request, authorization)
-    detail["is_cost_hidden"] = (user is None)
-    detail["custom_images"] = get_custom_product_images(sku)
-        
-    return detail
+    res = dict(detail)
+    is_hidden = (user is None)
+    res["is_cost_hidden"] = is_hidden
+    if is_hidden:
+        res["price"] = None
+    res["brand"] = clean_brand_name(res.get("manufacturer"), sku)
+    imgs = extract_product_images(detail)
+    res["all_images"] = imgs
+    res["image"] = imgs[0] if imgs else ""
+    res["custom_images"] = get_custom_product_images(sku)
+    return res
 
 class ImageOrderRequest(BaseModel):
     sku: str
     images: List[str]
 
 @app.get("/api/image-orders")
-def api_get_image_orders():
-    orders_file = "app/data/image_orders.json"
-    if os.path.exists(orders_file):
-        try:
-            with open(orders_file, "r", encoding="utf-8") as f:
-                return {"success": True, "orders": json.load(f)}
-        except Exception:
-            pass
-    return {"success": True, "orders": {}}
+def api_get_image_orders(user: dict = Depends(require_auth)):
+    orders = load_json_store("image_orders.json", default=dict)
+    return {"success": True, "orders": orders if isinstance(orders, dict) else {}}
 
 @app.post("/api/image-orders")
-def api_save_image_orders(req: ImageOrderRequest):
-    orders_file = "app/data/image_orders.json"
-    os.makedirs(os.path.dirname(orders_file), exist_ok=True)
-    orders_db = {}
-    if os.path.exists(orders_file):
-        try:
-            with open(orders_file, "r", encoding="utf-8") as f:
-                orders_db = json.load(f)
-        except Exception:
-            pass
-    orders_db[req.sku] = req.images
+def api_save_image_orders(req: ImageOrderRequest, user: dict = Depends(require_auth)):
     try:
-        save_json_store("image_orders.json", orders_db)
+        with get_store_lock("image_orders.json"):
+            orders_db = load_json_store("image_orders.json", default=dict, raise_on_corrupt=True)
+            if not isinstance(orders_db, dict):
+                orders_db = {}
+            orders_db[req.sku] = req.images
+            save_json_store("image_orders.json", orders_db)
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1088,19 +1115,11 @@ def api_product_images(sku: str):
     images = extract_product_images(detail) if detail else []
     custom_images = get_custom_product_images(sku)
     for c_img in custom_images:
-        c_fname = c_img.split('/')[-1].split('?')[0]
-        if not any(c_fname in u for u in images):
+        c_fname = os.path.basename(c_img.split('?')[0].replace('\\', '/'))
+        if c_fname and not any(c_fname in u for u in images):
             images.append(c_img)
-    # Online custom image order check
-    orders_file = "app/data/image_orders.json"
-    custom_order = None
-    if os.path.exists(orders_file):
-        try:
-            with open(orders_file, "r", encoding="utf-8") as f:
-                orders_db = json.load(f)
-                custom_order = orders_db.get(sku)
-        except Exception:
-            pass
+    orders_db = load_json_store("image_orders.json", default=dict)
+    custom_order = orders_db.get(sku) if isinstance(orders_db, dict) else None
     if custom_order and isinstance(custom_order, list):
         images.sort(key=lambda u: custom_order.index(u) if u in custom_order else 999)
     return {"sku": sku, "images": images, "custom_images": custom_images, "custom_order": custom_order}
@@ -1110,7 +1129,7 @@ class DeleteCustomImageRequest(BaseModel):
     image_url: str
 
 @app.post("/api/delete-custom-image")
-def api_delete_custom_image(req: DeleteCustomImageRequest):
+def api_delete_custom_image(req: DeleteCustomImageRequest, user: dict = Depends(require_auth)):
     removed = delete_custom_product_image(req.sku, req.image_url)
     return {"status": "ok", "removed": removed}
 
@@ -1118,43 +1137,57 @@ class SaveCustomTitleRequest(BaseModel):
     sku: str
     title: str
     source: Optional[str] = "manual"
+    shop_id: Optional[str] = "shop_1"
 
 class ResetCustomTitleRequest(BaseModel):
     sku: str
+    shop_id: Optional[str] = "shop_1"
 
 class SyncCustomTitlesRequest(BaseModel):
     titles: Dict[str, str]
+    shop_id: Optional[str] = "shop_1"
 
 @app.get("/api/shopee/custom-titles")
-def api_get_custom_titles():
-    return {"success": True, "titles": get_all_custom_shopee_titles()}
+def api_get_custom_titles(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
+    return {"success": True, "titles": get_all_custom_shopee_titles(shop_id=shop_id or "shop_1")}
 
 @app.post("/api/shopee/save-custom-title")
-def api_save_custom_title(req: SaveCustomTitleRequest):
-    ok = save_custom_shopee_title(req.sku, req.title, source=req.source or "manual")
+def api_save_custom_title(req: SaveCustomTitleRequest, user: dict = Depends(require_auth)):
+    ok = save_custom_shopee_title(req.sku, req.title, source=req.source or "manual", shop_id=req.shop_id or "shop_1")
     return {"success": ok}
 
 @app.post("/api/shopee/reset-custom-title")
-def api_reset_custom_title(req: ResetCustomTitleRequest):
-    rec_title = delete_custom_shopee_title(req.sku)
+def api_reset_custom_title(req: ResetCustomTitleRequest, user: dict = Depends(require_auth)):
+    rec_title = delete_custom_shopee_title(req.sku, shop_id=req.shop_id or "shop_1")
     return {"success": True, "recommended_seo_title": rec_title}
 
 @app.post("/api/shopee/sync-custom-titles")
-def api_sync_custom_titles(req: SyncCustomTitlesRequest):
-    cur_db = get_all_custom_shopee_titles()
+def api_sync_custom_titles(req: SyncCustomTitlesRequest, user: dict = Depends(require_auth)):
+    sid = req.shop_id or "shop_1"
+    cur_db = get_all_custom_shopee_titles(shop_id=sid)
     for sku, title in (req.titles or {}).items():
         clean_s = (sku or "").strip()
         clean_t = (title or "").strip()
         if clean_s and clean_t and clean_s not in cur_db:
-            save_custom_shopee_title(clean_s, clean_t, source="browser_backup_sync")
-    return {"success": True, "titles": get_all_custom_shopee_titles()}
+            save_custom_shopee_title(clean_s, clean_t, source="browser_backup_sync", shop_id=sid)
+    return {"success": True, "titles": get_all_custom_shopee_titles(shop_id=sid)}
+
+_MAX_EXCEL_UPLOAD_BYTES = 10 * 1024 * 1024  # 10MB cap for Render 512MB RAM safety
 
 @app.post("/api/shopee/import-titles-excel")
-async def api_import_titles_excel(file: UploadFile = File(...)):
+async def api_import_titles_excel(
+    file: UploadFile = File(...),
+    shop_id: Optional[str] = Query("shop_1"),
+    user: dict = Depends(require_auth),
+):
     try:
-        content = await file.read()
-        res = import_shopee_titles_from_excel(content, filename=file.filename or "")
+        content = await file.read(_MAX_EXCEL_UPLOAD_BYTES + 1)
+        if len(content) > _MAX_EXCEL_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="ไฟล์ Excel ขนาดใหญ่เกิน 10MB ครับ")
+        res = import_shopee_titles_from_excel(content, filename=file.filename or "", shop_id=shop_id or "shop_1")
         return res
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1174,37 +1207,24 @@ class PreviewRequest(BaseModel):
     custom_trust_s2: Optional[str] = None
 
 @app.get("/api/seo-title/{sku}")
-def api_get_recommended_seo_title(sku: str):
+def api_get_recommended_seo_title(sku: str, is_variation_group: bool = Query(False)):
     """Returns the full Top-Seller SEO v3 title using live KTW brand, name, warranty, and description specs."""
-    from app.seo_service import build_shopee_seo_title
-    from app.ktw_service import get_product_detail, clean_brand_name
+    from app.seo_service import build_recommended_seo_title_from_detail
     det = get_product_detail(sku) or {}
-    brand = clean_brand_name(det.get("manufacturer"), sku)
-    raw_name = (det.get("name") or sku).strip()
-    war = (det.get("warrenty") or "").strip()
-    desc = det.get("description") or ""
-    title = build_shopee_seo_title(brand, raw_name, sku=sku, is_variation_group=False, warranty=war, description=desc)
+    title = build_recommended_seo_title_from_detail(sku, detail=det, is_variation_group=is_variation_group)
     return {"success": True, "sku": sku, "recommended_seo_title": title}
 
 @app.get("/api/cover-spec-defaults/{sku}")
-def api_cover_spec_defaults(sku: str, shop_name: Optional[str] = "MEGATOOL"):
+def api_cover_spec_defaults(sku: str, shop_name: Optional[str] = "MEGATOOL", shop_id: Optional[str] = "shop_1", user: dict = Depends(require_auth)):
     try:
         from app.image_service import get_auto_cover_defaults
-        from app.seo_service import build_shopee_seo_title
-        from app.ktw_service import clean_brand_name
-        defaults = get_auto_cover_defaults(sku, shop_name=shop_name or "MEGATOOL")
-        saved_t = get_custom_shopee_title(sku)
+        from app.seo_service import build_recommended_seo_title_from_detail
+        det_live = get_product_detail(sku) or {}
+        defaults = get_auto_cover_defaults(sku, detail=det_live, shop_name=shop_name or "MEGATOOL")
+        saved_t = get_custom_shopee_title(sku, shop_id=shop_id or "shop_1")
         if saved_t:
             defaults["saved_shopee_title"] = saved_t
-        ktw_raw = defaults.get("ktw_raw") or {}
-        det_live = get_product_detail(sku) or {}
-        b_name = clean_brand_name(det_live.get("manufacturer") or ktw_raw.get("brand") or ktw_raw.get("manufacturer"), sku)
-        r_name = det_live.get("name") or ktw_raw.get("name") or sku
-        war_val = (det_live.get("warrenty") or "").strip()
-        desc_val = det_live.get("description") or ktw_raw.get("description") or ""
-        defaults["recommended_seo_title"] = build_shopee_seo_title(
-            b_name, r_name, sku, is_variation_group=False, warranty=war_val, description=desc_val
-        )
+        defaults["recommended_seo_title"] = build_recommended_seo_title_from_detail(sku, detail=det_live)
         return defaults
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1224,114 +1244,94 @@ class CoverCustomizationRequest(BaseModel):
     template_type: Optional[str] = "auto_spec"
     custom_image_order: Optional[List[str]] = None
     excluded_indices: Optional[List[int]] = None
+    shop_id: Optional[str] = "shop_1"
 
 @app.get("/api/cover-customizations")
-def api_get_all_cover_customizations():
-    file_path = "app/data/cover_customizations.json"
-    if os.path.exists(file_path):
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                raw_all = json.load(f)
-            from app.image_service import is_stale_truncated_category
-            cleaned = {}
-            for k, v in (raw_all or {}).items():
-                if isinstance(v, dict):
-                    nv = dict(v)
-                    if nv.get("custom_category") and is_stale_truncated_category(nv.get("custom_category"), nv.get("custom_model") or ""):
-                        nv.pop("custom_category", None)
-                    cleaned[k] = nv
-                else:
-                    cleaned[k] = v
-            return {"success": True, "customizations": cleaned}
-        except Exception:
-            pass
+def api_get_all_cover_customizations(user: dict = Depends(require_auth)):
+    raw_all = load_json_store("cover_customizations.json", default=dict)
+    if isinstance(raw_all, dict):
+        from app.image_service import is_stale_truncated_category
+        cleaned = {}
+        for k, v in raw_all.items():
+            if isinstance(v, dict):
+                nv = dict(v)
+                if nv.get("custom_category") and is_stale_truncated_category(nv.get("custom_category"), nv.get("custom_model") or ""):
+                    nv.pop("custom_category", None)
+                cleaned[k] = nv
+            else:
+                cleaned[k] = v
+        return {"success": True, "customizations": cleaned}
     return {"success": True, "customizations": {}}
 
 @app.get("/api/cover-customizations/{sku}")
-def api_get_cover_customizations(sku: str):
-    file_path = "app/data/cover_customizations.json"
-    if os.path.exists(file_path):
-        try:
-            import json
-            with open(file_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                cust = data.get(sku) or {}
-                if isinstance(cust, dict) and (cust.get("custom_spec_cards") or cust.get("custom_category")):
-                    valid_saved = [c for c in (cust.get("custom_spec_cards") or []) if isinstance(c, dict) and c.get("label") and c.get("val")]
-                    from app.image_service import get_auto_cover_defaults, enrich_spec_cards, is_stale_truncated_category
-                    need_cards = bool(cust.get("custom_spec_cards")) and len(valid_saved) < 4
-                    need_cat = bool(cust.get("custom_category")) and is_stale_truncated_category(cust.get("custom_category"), cust.get("custom_model") or "")
-                    if need_cards or need_cat:
-                        try:
-                            d_auto = get_auto_cover_defaults(sku)
-                            cust = dict(cust)
-                            if need_cards:
-                                enriched = enrich_spec_cards(valid_saved, d_auto.get("spec_cards") or [])
-                                if len(enriched) > len(valid_saved):
-                                    cust["custom_spec_cards"] = enriched
-                            if need_cat and d_auto.get("category_title"):
-                                cust["custom_category"] = d_auto["category_title"]
-                        except Exception:
-                            pass
-                saved_t = get_custom_shopee_title(sku)
-                if saved_t and isinstance(cust, dict):
-                    cust["shopee_title"] = saved_t
-                return {"success": True, "customizations": cust or None}
-        except Exception:
-            pass
-    saved_t = get_custom_shopee_title(sku)
+def api_get_cover_customizations(sku: str, shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
+    sid = shop_id or "shop_1"
+    data = load_json_store("cover_customizations.json", default=dict)
+    cust = data.get(sku) if isinstance(data, dict) else None
+    if isinstance(cust, dict):
+        cust = dict(cust)
+        if cust.get("custom_spec_cards") or cust.get("custom_category"):
+            valid_saved = [c for c in (cust.get("custom_spec_cards") or []) if isinstance(c, dict) and c.get("label") and c.get("val")]
+            from app.image_service import get_auto_cover_defaults, enrich_spec_cards, is_stale_truncated_category
+            need_cards = bool(cust.get("custom_spec_cards")) and len(valid_saved) < 4
+            need_cat = bool(cust.get("custom_category")) and is_stale_truncated_category(cust.get("custom_category"), cust.get("custom_model") or "")
+            if need_cards or need_cat:
+                try:
+                    d_auto = get_auto_cover_defaults(sku)
+                    if need_cards:
+                        enriched = enrich_spec_cards(valid_saved, d_auto.get("spec_cards") or [])
+                        if len(enriched) > len(valid_saved):
+                            cust["custom_spec_cards"] = enriched
+                    if need_cat and d_auto.get("category_title"):
+                        cust["custom_category"] = d_auto["category_title"]
+                except Exception as e_en:
+                    print(f"Cover customization enrich warning for {sku}: {e_en}")
+        saved_t = get_custom_shopee_title(sku, shop_id=sid)
+        if saved_t:
+            cust["shopee_title"] = saved_t
+        return {"success": True, "customizations": cust}
+    saved_t = get_custom_shopee_title(sku, shop_id=sid)
     if saved_t:
         return {"success": True, "customizations": {"shopee_title": saved_t}}
     return {"success": True, "customizations": None}
 
 @app.post("/api/cover-customizations")
-def api_save_cover_customizations(req: CoverCustomizationRequest):
-    import time
-    file_path = "app/data/cover_customizations.json"
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-    data = {}
-    if os.path.exists(file_path):
-        try:
-            import json
-            with open(file_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            data = {}
-    prev = data.get(req.sku) or {}
-    existing_t = prev.get("shopee_title") if isinstance(prev, dict) else None
-    final_t = req.shopee_title if (req.shopee_title and req.shopee_title.strip()) else existing_t
-    data[req.sku] = {
-        "custom_model": req.custom_model if req.custom_model is not None else prev.get("custom_model"),
-        "custom_category": req.custom_category if req.custom_category is not None else prev.get("custom_category"),
-        "custom_hero_pills": req.custom_hero_pills if req.custom_hero_pills is not None else prev.get("custom_hero_pills"),
-        "custom_spec_cards": req.custom_spec_cards if req.custom_spec_cards is not None else prev.get("custom_spec_cards"),
-        "custom_trust_s1": req.custom_trust_s1 if req.custom_trust_s1 is not None else prev.get("custom_trust_s1"),
-        "custom_trust_s2": req.custom_trust_s2 if req.custom_trust_s2 is not None else prev.get("custom_trust_s2"),
-        "shopee_title": final_t,
-        "use_template": req.use_template if req.use_template is not None else prev.get("use_template", True),
-        "unframed_images": req.unframed_images if req.unframed_images is not None else prev.get("unframed_images", []),
-        "cover_mode": req.cover_mode or prev.get("cover_mode", "custom"),
-        "template_type": req.template_type or prev.get("template_type", "auto_spec"),
-        "custom_image_order": req.custom_image_order if req.custom_image_order is not None else prev.get("custom_image_order", []),
-        "excluded_indices": req.excluded_indices if req.excluded_indices is not None else prev.get("excluded_indices", []),
-        "updated_at": int(time.time())
-    }
+def api_save_cover_customizations(req: CoverCustomizationRequest, user: dict = Depends(require_auth)):
+    sid = req.shop_id or "shop_1"
     try:
-        save_json_store("cover_customizations.json", data)
+        with get_store_lock("cover_customizations.json"):
+            data = load_json_store("cover_customizations.json", default=dict, raise_on_corrupt=True)
+            if not isinstance(data, dict):
+                data = {}
+            prev = data.get(req.sku) if isinstance(data.get(req.sku), dict) else {}
+            existing_t = prev.get("shopee_title")
+            final_t = req.shopee_title.strip() if (req.shopee_title and req.shopee_title.strip()) else existing_t
+            data[req.sku] = {
+                "custom_model": req.custom_model if req.custom_model is not None else prev.get("custom_model"),
+                "custom_category": req.custom_category if req.custom_category is not None else prev.get("custom_category"),
+                "custom_hero_pills": req.custom_hero_pills if req.custom_hero_pills is not None else prev.get("custom_hero_pills"),
+                "custom_spec_cards": req.custom_spec_cards if req.custom_spec_cards is not None else prev.get("custom_spec_cards"),
+                "custom_trust_s1": req.custom_trust_s1 if req.custom_trust_s1 is not None else prev.get("custom_trust_s1"),
+                "custom_trust_s2": req.custom_trust_s2 if req.custom_trust_s2 is not None else prev.get("custom_trust_s2"),
+                "shopee_title": final_t,
+                "use_template": req.use_template if req.use_template is not None else prev.get("use_template", True),
+                "unframed_images": req.unframed_images if req.unframed_images is not None else prev.get("unframed_images", []),
+                "cover_mode": req.cover_mode or prev.get("cover_mode", "custom"),
+                "template_type": req.template_type or prev.get("template_type", "auto_spec"),
+                "custom_image_order": req.custom_image_order if req.custom_image_order is not None else prev.get("custom_image_order", []),
+                "excluded_indices": req.excluded_indices if req.excluded_indices is not None else prev.get("excluded_indices", []),
+                "updated_at": int(time.time())
+            }
+            save_json_store("cover_customizations.json", data)
         if req.shopee_title and req.shopee_title.strip():
-            save_custom_shopee_title(req.sku, req.shopee_title.strip(), source="cover_modal")
+            save_custom_shopee_title(req.sku, req.shopee_title.strip(), source="cover_modal", shop_id=sid)
         if req.custom_image_order and isinstance(req.custom_image_order, list):
-            orders_file = "app/data/image_orders.json"
-            os.makedirs(os.path.dirname(orders_file), exist_ok=True)
-            orders_db = {}
-            if os.path.exists(orders_file):
-                try:
-                    with open(orders_file, "r", encoding="utf-8") as f:
-                        orders_db = json.load(f)
-                except Exception:
-                    pass
-            orders_db[req.sku] = req.custom_image_order
-            save_json_store("image_orders.json", orders_db)
+            with get_store_lock("image_orders.json"):
+                orders_db = load_json_store("image_orders.json", default=dict, raise_on_corrupt=True)
+                if not isinstance(orders_db, dict):
+                    orders_db = {}
+                orders_db[req.sku] = req.custom_image_order
+                save_json_store("image_orders.json", orders_db)
         return {"success": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1344,50 +1344,47 @@ class SaveCoverRequest(BaseModel):
     specs: Optional[Dict[str, Any]] = None
 
 @app.get("/api/saved-covers")
-def api_get_all_saved_covers():
+def api_get_all_saved_covers(user: dict = Depends(require_auth)):
     db = _load_saved_covers_db()
     return {"success": True, "saved_covers": db}
 
 @app.get("/api/saved-covers/{sku}")
-def api_get_saved_covers(sku: str):
+def api_get_saved_covers(sku: str, user: dict = Depends(require_auth)):
     db = _load_saved_covers_db()
     items = db.get(sku, [])
-    # Return all saved covers with specs and CDN urls (self-healing route handles disk misses)
     return {"success": True, "sku": sku, "covers": items}
 
 @app.post("/api/saved-covers")
-def api_save_cover_entry(req: SaveCoverRequest):
+def api_save_cover_entry(req: SaveCoverRequest, user: dict = Depends(require_auth)):
     if not req.sku or not req.url:
         raise HTTPException(status_code=400, detail="Missing sku or url")
-    db = _load_saved_covers_db()
-    if req.sku not in db:
-        db[req.sku] = []
-    
-    clean_url = req.url.split("?")[0]
-    exists = False
-    for existing in db[req.sku]:
-        existing_url = (existing.get("url") if isinstance(existing, dict) else str(existing)).split("?")[0]
-        existing_cdn = (existing.get("cdn_url") if isinstance(existing, dict) else "") or ""
-        if existing_url == clean_url or (existing_cdn and existing_cdn.split("?")[0] == clean_url):
-            exists = True
-            if isinstance(existing, dict):
-                if req.specs: existing["specs"] = req.specs
-                if req.cdn_url: existing["cdn_url"] = req.cdn_url
-                if req.image_url: existing["image_url"] = req.image_url
-            break
-            
-    if not exists:
-        from datetime import datetime
-        db[req.sku].insert(0, {
-            "url": req.url,
-            "cdn_url": req.cdn_url,
-            "image_url": req.image_url,
-            "specs": req.specs or {},
-            "created_at": datetime.now().isoformat()
-        })
-        db[req.sku] = db[req.sku][:15]
-        
-    _save_saved_covers_db(db)
+    with get_store_lock("saved_covers.json"):
+        db = _load_saved_covers_db(raise_on_corrupt=True)
+        if req.sku not in db:
+            db[req.sku] = []
+        clean_url = req.url.split("?")[0]
+        exists = False
+        for existing in db[req.sku]:
+            existing_url = (existing.get("url") if isinstance(existing, dict) else str(existing)).split("?")[0]
+            existing_cdn = (existing.get("cdn_url") if isinstance(existing, dict) else "") or ""
+            if existing_url == clean_url or (existing_cdn and existing_cdn.split("?")[0] == clean_url):
+                exists = True
+                if isinstance(existing, dict):
+                    if req.specs: existing["specs"] = req.specs
+                    if req.cdn_url and "onrender.com" not in req.cdn_url: existing["cdn_url"] = req.cdn_url
+                    if req.image_url: existing["image_url"] = req.image_url
+                break
+        if not exists:
+            from datetime import datetime
+            db[req.sku].insert(0, {
+                "url": req.url,
+                "cdn_url": req.cdn_url if (req.cdn_url and "onrender.com" not in req.cdn_url) else None,
+                "image_url": req.image_url,
+                "specs": req.specs or {},
+                "created_at": datetime.now().isoformat()
+            })
+            db[req.sku] = db[req.sku][:15]
+        _save_saved_covers_db(db)
     return {"success": True, "covers": db[req.sku]}
 
 class DeleteCoverRequest(BaseModel):
@@ -1395,32 +1392,54 @@ class DeleteCoverRequest(BaseModel):
     url: str
 
 @app.delete("/api/saved-covers")
-def api_delete_saved_cover(req: DeleteCoverRequest):
+def api_delete_saved_cover(req: DeleteCoverRequest, user: dict = Depends(require_auth)):
     if not req.sku or not req.url:
         raise HTTPException(status_code=400, detail="Missing sku or url")
-    db = _load_saved_covers_db()
-    if req.sku in db:
-        clean_target = req.url.split("?")[0]
-        db[req.sku] = [
-            it for it in db[req.sku]
-            if (it.get("url") if isinstance(it, dict) else str(it)).split("?")[0] != clean_target
-        ]
-        _save_saved_covers_db(db)
+    raw_local_part = None
+    safe_local_fpath = None
     if "/static/covers/" in req.url:
-        fname = req.url.split("/static/covers/")[-1].split("?")[0]
-        fpath = f"app/static/covers/{fname}"
-        if os.path.exists(fpath):
+        raw_local_part = req.url.split("/static/covers/")[-1].split("?")[0]
+        safe_local_fpath = _safe_cover_path(raw_local_part)
+        if not safe_local_fpath:
+            raise HTTPException(status_code=400, detail="Invalid cover path")
+    clean_target = req.url.split("?")[0]
+    fnames_to_invalidate = []
+    urls_to_invalidate = [clean_target]
+    with get_store_lock("saved_covers.json"):
+        db = _load_saved_covers_db(raise_on_corrupt=True)
+        if req.sku in db:
+            kept = []
+            for it in db[req.sku]:
+                it_u = (it.get("url") if isinstance(it, dict) else str(it)).split("?")[0]
+                it_cdn = (it.get("cdn_url") if isinstance(it, dict) else "") or ""
+                if it_u == clean_target or (it_cdn and it_cdn.split("?")[0] == clean_target):
+                    if it_cdn:
+                        urls_to_invalidate.append(it_cdn)
+                    if "/static/covers/" in it_u:
+                        fn = os.path.basename(it_u.split("/static/covers/")[-1].split("?")[0])
+                        if fn:
+                            fnames_to_invalidate.append(fn)
+                else:
+                    kept.append(it)
+            db[req.sku] = kept
+            _save_saved_covers_db(db)
+
+    if safe_local_fpath:
+        fnames_to_invalidate.append(os.path.basename(safe_local_fpath))
+        if os.path.exists(safe_local_fpath):
             try:
-                os.remove(fpath)
-            except Exception:
-                pass
+                os.remove(safe_local_fpath)
+            except OSError as e_rm:
+                print(f"Warning removing deleted cover {raw_local_part}: {e_rm}")
+
+    invalidate_cdn_cache(filenames=fnames_to_invalidate, url_matches=urls_to_invalidate, flush_db=True)
     return {"success": True}
 
 @app.post("/api/preview-cover")
-def api_preview_cover(req: PreviewRequest):
-    import hashlib, re, time
+def api_preview_cover(req: PreviewRequest, user: dict = Depends(require_auth)):
+    import hashlib
     brand = req.brand or detect_brand_from_sku(req.sku)
-    shop_str = re.sub(r'[^a-zA-Z0-9]', '', (req.shop_name or 'MEGATOOL').lower())
+    shop_str = re.sub(r'[^a-zA-Z0-9]', '', (req.shop_name or 'MEGATOOL').lower()) or 'megatool'
     tmpl_type = req.template_type or "standard"
     source_img_url = (req.image_url or "").strip()
     if not source_img_url or not source_img_url.startswith("http") or "/static/covers/" in source_img_url:
@@ -1429,20 +1448,23 @@ def api_preview_cover(req: PreviewRequest):
             raw_imgs = extract_product_images(det)
             if raw_imgs:
                 source_img_url = raw_imgs[0]
-        except Exception:
-            pass
+        except Exception as e_det:
+            print(f"Preview source fallback lookup error ({req.sku}): {e_det}")
     from app.image_service import AUTO_SPEC_TYPO_VER
     typo_ver = f"_{AUTO_SPEC_TYPO_VER}" if tmpl_type == "auto_spec" else ""
-    custom_str = f"{req.custom_category}_{req.custom_hero_pills}_{req.custom_spec_cards}_{req.custom_trust_s1}_{req.custom_trust_s2}"
+    custom_str = f"{brand}_{req.custom_category}_{req.custom_hero_pills}_{req.custom_spec_cards}_{req.custom_trust_s1}_{req.custom_trust_s2}"
     url_hash = hashlib.md5(f"{source_img_url}_{shop_str}_{tmpl_type}{typo_ver}_{req.badge_text}_{req.custom_model}_{custom_str}".encode('utf-8')).hexdigest()[:8]
-    output_filename = f"{req.sku}_{shop_str}_{tmpl_type}_{url_hash}_preview.jpg"
-    output_path = f"app/static/covers/{output_filename}"
+    safe_sku = _safe_sku_for_filename(req.sku)
+    output_filename = f"{safe_sku}_{shop_str}_{tmpl_type}_{url_hash}_preview.jpg"
+    output_path = os.path.join("app/static/covers", output_filename)
     
     # Fast Disk Cache for Standard Angle Templates: 0ms return if already generated
     if tmpl_type == "standard" and os.path.exists(output_path) and os.path.getsize(output_path) > 5000:
-        return {"preview_url": f"/static/covers/{output_filename}", "cdn_url": None}
+        return {"preview_url": f"/static/covers/{output_filename}", "cdn_url": get_cached_cdn_url(output_filename)}
 
     try:
+        # Invalidate any stale CDN cache entry before re-rendering this exact filename
+        invalidate_cdn_cache(filenames=[output_filename], flush_db=False)
         generate_cover(
             source_img_url,
             output_path,
@@ -1463,127 +1485,104 @@ def api_preview_cover(req: PreviewRequest):
         t_stamp = int(time.time())
         preview_url = f"/static/covers/{output_filename}?t={t_stamp}"
 
-        # Free Pillow working buffers immediately to prevent 512MB RAM pressure / 503 on Render
-        try:
-            import gc
-            from app.image_service import _HERO_PRODUCT_CACHE, _RAW_IMG_CACHE
-            _HERO_PRODUCT_CACHE.clear()
-            _RAW_IMG_CACHE.clear()
-            gc.collect()
-        except Exception:
-            pass
+        clear_image_caches()
+        gc.collect()
 
-        # Auto-register newly generated cover into saved_covers.json ONLY if auto_spec cover
         cdn_uploaded = None
         if tmpl_type == "auto_spec":
-            # Fast 8s sync CDN upload so preview NEVER stalls past Render's HTTP timeout (no more 503!).
-            # If Freeimage takes >8s, fall back immediately to local cover + background CDN retry.
+            # Fast 8s sync CDN upload so preview NEVER stalls past Render's HTTP timeout (no 503!)
             try:
-                from app.image_service import upload_to_cdn
                 cdn_res = upload_to_cdn(output_path, max_retries=1, force=True, timeout_override=8)
-                if cdn_res and cdn_res.startswith("http"):
+                if cdn_res and cdn_res.startswith("http") and "onrender.com" not in cdn_res:
                     cdn_uploaded = cdn_res
+                    flush_cdn_cache_to_db()
             except Exception as ue:
                 print("Sync CDN upload skipped:", ue)
 
             try:
                 from datetime import datetime
-                db = _load_saved_covers_db()
-                if req.sku not in db:
-                    db[req.sku] = []
-                clean_url = f"/static/covers/{output_filename}"
-                existing_entry = next(
-                    (
-                        c for c in db[req.sku]
-                        if isinstance(c, dict) and c.get("url", "").split("?")[0] == clean_url
-                    ),
-                    None
-                )
-                if existing_entry:
-                    existing_entry["url"] = clean_url
-                    existing_entry["cdn_url"] = cdn_uploaded
-                    existing_entry["image_url"] = source_img_url
-                    existing_entry["brand"] = brand
-                    existing_entry["badge_text"] = req.badge_text
-                    existing_entry["shop_name"] = req.shop_name or "MEGATOOL"
-                    existing_entry["template_type"] = tmpl_type
-                    existing_entry["specs"] = {
-                        "custom_category": req.custom_category,
-                        "custom_model": req.custom_model,
-                        "custom_hero_pills": req.custom_hero_pills,
-                        "custom_spec_cards": req.custom_spec_cards,
-                        "custom_trust_s1": req.custom_trust_s1,
-                        "custom_trust_s2": req.custom_trust_s2
-                    }
-                    existing_entry["created_at"] = datetime.now().isoformat()
-                else:
-                    new_cover_entry = {
-                        "url": clean_url,
-                        "cdn_url": cdn_uploaded,
-                        "sku": req.sku,
-                        "image_url": source_img_url,
-                        "brand": brand,
-                        "badge_text": req.badge_text,
-                        "shop_name": req.shop_name or "MEGATOOL",
-                        "template_type": tmpl_type,
-                        "specs": {
+                with get_store_lock("saved_covers.json"):
+                    db = _load_saved_covers_db(raise_on_corrupt=True)
+                    if req.sku not in db:
+                        db[req.sku] = []
+                    clean_url = f"/static/covers/{output_filename}"
+                    existing_entry = next(
+                        (
+                            c for c in db[req.sku]
+                            if isinstance(c, dict) and c.get("url", "").split("?")[0] == clean_url
+                        ),
+                        None
+                    )
+                    if existing_entry:
+                        existing_entry["url"] = clean_url
+                        existing_entry["cdn_url"] = cdn_uploaded
+                        existing_entry["image_url"] = source_img_url
+                        existing_entry["brand"] = brand
+                        existing_entry["badge_text"] = req.badge_text
+                        existing_entry["shop_name"] = req.shop_name or "MEGATOOL"
+                        existing_entry["template_type"] = tmpl_type
+                        existing_entry["specs"] = {
                             "custom_category": req.custom_category,
                             "custom_model": req.custom_model,
                             "custom_hero_pills": req.custom_hero_pills,
                             "custom_spec_cards": req.custom_spec_cards,
                             "custom_trust_s1": req.custom_trust_s1,
                             "custom_trust_s2": req.custom_trust_s2
-                        },
-                        "created_at": datetime.now().isoformat()
-                    }
-                    db[req.sku].insert(0, new_cover_entry)
-                    db[req.sku] = db[req.sku][:15]
-                _save_saved_covers_db(db)
+                        }
+                        existing_entry["created_at"] = datetime.now().isoformat()
+                    else:
+                        new_cover_entry = {
+                            "url": clean_url,
+                            "cdn_url": cdn_uploaded,
+                            "sku": req.sku,
+                            "image_url": source_img_url,
+                            "brand": brand,
+                            "badge_text": req.badge_text,
+                            "shop_name": req.shop_name or "MEGATOOL",
+                            "template_type": tmpl_type,
+                            "specs": {
+                                "custom_category": req.custom_category,
+                                "custom_model": req.custom_model,
+                                "custom_hero_pills": req.custom_hero_pills,
+                                "custom_spec_cards": req.custom_spec_cards,
+                                "custom_trust_s1": req.custom_trust_s1,
+                                "custom_trust_s2": req.custom_trust_s2
+                            },
+                            "created_at": datetime.now().isoformat()
+                        }
+                        db[req.sku].insert(0, new_cover_entry)
+                        db[req.sku] = db[req.sku][:15]
+                    _save_saved_covers_db(db)
 
-                # Auto-save customizations to app/data/cover_customizations.json
+                # Merge into cover_customizations.json (NEVER wipe unframed_images, excluded_indices, custom_image_order!)
                 try:
-                    cust_file = "app/data/cover_customizations.json"
-                    cust_data = {}
-                    if os.path.exists(cust_file):
-                        with open(cust_file, "r", encoding="utf-8") as f:
-                            cust_data = json.load(f)
-                    prev_t = (cust_data.get(req.sku) or {}).get("shopee_title") if isinstance(cust_data.get(req.sku), dict) else None
-                    cust_data[req.sku] = {
-                        "custom_model": req.custom_model,
-                        "custom_category": req.custom_category,
-                        "custom_hero_pills": req.custom_hero_pills,
-                        "custom_spec_cards": req.custom_spec_cards,
-                        "custom_trust_s1": req.custom_trust_s1,
-                        "custom_trust_s2": req.custom_trust_s2,
-                        "shopee_title": prev_t or get_custom_shopee_title(req.sku),
-                        "updated_at": int(time.time())
-                    }
-                    save_json_store("cover_customizations.json", cust_data)
+                    with get_store_lock("cover_customizations.json"):
+                        cust_data = load_json_store("cover_customizations.json", default=dict, raise_on_corrupt=True)
+                        if not isinstance(cust_data, dict):
+                            cust_data = {}
+                        prev = cust_data.get(req.sku) if isinstance(cust_data.get(req.sku), dict) else {}
+                        merged = dict(prev)
+                        merged.update({
+                            "custom_model": req.custom_model,
+                            "custom_category": req.custom_category,
+                            "custom_hero_pills": req.custom_hero_pills,
+                            "custom_spec_cards": req.custom_spec_cards,
+                            "custom_trust_s1": req.custom_trust_s1,
+                            "custom_trust_s2": req.custom_trust_s2,
+                            "shopee_title": prev.get("shopee_title") or get_custom_shopee_title(req.sku),
+                            "updated_at": int(time.time())
+                        })
+                        cust_data[req.sku] = merged
+                        save_json_store("cover_customizations.json", cust_data)
                 except Exception as ce:
                     print("Auto-save cover_customizations error:", ce)
 
-                # Fallback background retry ONLY if sync CDN upload did not succeed
                 if not cdn_uploaded:
-                    try:
-                        from app.image_service import _MEM_CACHE, _CACHE_LOCK
-                        with _CACHE_LOCK:
-                            _MEM_CACHE.pop(output_filename, None)
-                    except Exception:
-                        pass
-                    _enqueue_batch_cdn_uploads([(output_path, req.sku, clean_url)], "shop_1")
+                    _enqueue_batch_cdn_uploads([(output_path, req.sku, clean_url)], None)
             except Exception as e:
                 print("Auto-save cover failed:", e)
 
-        cdn_cached = cdn_uploaded
-        if not cdn_cached:
-            try:
-                with open("app/static/covers/cdn_cache.json", "r", encoding="utf-8") as f:
-                    c_data = json.load(f)
-                    cdn_cached = c_data.get(output_filename)
-            except Exception:
-                pass
-
-        return {"preview_url": preview_url, "cdn_url": cdn_cached}
+        return {"preview_url": preview_url, "cdn_url": cdn_uploaded}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1600,7 +1599,7 @@ class CollageRequest(BaseModel):
     badge_style: Optional[str] = "solid"
 
 @app.post("/api/generate-collage")
-def api_generate_collage(req: CollageRequest):
+def api_generate_collage(req: CollageRequest, user: dict = Depends(require_auth)):
     import hashlib
     if not req.image_urls or len(req.image_urls) < 1:
         raise HTTPException(status_code=400, detail="กรุณาเลือกรูปภาพอย่างน้อย 1 รูปภาพครับ")
@@ -1614,8 +1613,9 @@ def api_generate_collage(req: CollageRequest):
     b_style = (req.badge_style or "solid").lower().strip()
     raw_hash_str = f"{req.sku}_{'_'.join(req.image_urls[:4])}_{clean_model}_{clean_title}_{clean_badge}_{font_sz}_{pos}_{color}_{b_style}"
     url_hash = hashlib.md5(raw_hash_str.encode('utf-8')).hexdigest()[:8]
-    filename = f"collage_{req.sku}_{url_hash}.jpg"
-    local_path = f"app/static/covers/{filename}"
+    safe_sku = _safe_sku_for_filename(req.sku)
+    filename = f"collage_{safe_sku}_{url_hash}.jpg"
+    local_path = os.path.join("app/static/covers", filename)
     
     try:
         generate_collage(
@@ -1631,15 +1631,17 @@ def api_generate_collage(req: CollageRequest):
             badge_style=b_style
         )
         
-        cdn_url = upload_to_cdn(local_path, force=True)
-        public_url = cdn_url if (cdn_url and cdn_url.startswith('http')) else f"https://megatool-yrho.onrender.com/static/covers/{filename}"
+        cdn_url = upload_to_cdn(local_path, max_retries=2, force=True, fast_fail=True, timeout_override=12)
+        valid_cdn = cdn_url if (cdn_url and cdn_url.startswith('http') and 'onrender.com' not in cdn_url) else None
+        if valid_cdn:
+            flush_cdn_cache_to_db()
         
-        # Save to persistent storage permanently
-        save_custom_product_image(req.sku, f"/static/covers/{filename}", cdn_url=public_url)
+        # Never persist ephemeral onrender.com URLs as cdn_url!
+        save_custom_product_image(req.sku, f"/static/covers/{filename}", cdn_url=valid_cdn)
         
         return {
             "collage_url": f"/static/covers/{filename}",
-            "cdn_url": public_url,
+            "cdn_url": valid_cdn,
             "filename": filename
         }
     except Exception as e:
@@ -1651,16 +1653,15 @@ class ComparisonCardRequest(BaseModel):
     shop_name: Optional[str] = "MEGATOOL"
 
 @app.post("/api/generate-comparison")
-def api_generate_comparison(req: ComparisonCardRequest):
+def api_generate_comparison(req: ComparisonCardRequest, user: dict = Depends(require_auth)):
     import hashlib
-    import time
     if not req.items or len(req.items) < 2:
         raise HTTPException(status_code=400, detail="จำเป็นต้องมีสินค้าอย่างน้อย 2 รุ่นเพื่อสร้างตารางเปรียบเทียบ")
     
     items_sig = "_".join([f"{item.get('sku', '')}:{item.get('price', '')}:{item.get('name', '')}" for item in req.items])
     url_hash = hashlib.md5(f"{items_sig}_{req.parent_title}_{time.time()}".encode('utf-8')).hexdigest()[:8]
     filename = f"comparison_{url_hash}.jpg"
-    local_path = f"app/static/covers/{filename}"
+    local_path = os.path.join("app/static/covers", filename)
     
     try:
         generate_comparison_card(
@@ -1670,12 +1671,14 @@ def api_generate_comparison(req: ComparisonCardRequest):
             shop_name=req.shop_name or "MEGATOOL"
         )
         
-        cdn_url = upload_to_cdn(local_path, force=True)
-        public_url = cdn_url if (cdn_url and cdn_url.startswith('http')) else f"https://megatool-yrho.onrender.com/static/covers/{filename}"
+        cdn_url = upload_to_cdn(local_path, max_retries=2, force=True, fast_fail=True, timeout_override=12)
+        valid_cdn = cdn_url if (cdn_url and cdn_url.startswith('http') and 'onrender.com' not in cdn_url) else None
+        if valid_cdn:
+            flush_cdn_cache_to_db()
         
         return {
             "card_url": f"/static/covers/{filename}",
-            "cdn_url": public_url,
+            "cdn_url": valid_cdn,
             "filename": filename
         }
     except Exception as e:
@@ -1715,41 +1718,80 @@ class ExportRequest(BaseModel):
     include_comparison: Optional[bool] = True
 
 export_tasks = {}
+_EXPORT_TASKS_LOCK = threading.Lock()
+
+
+def _prune_old_exports():
+    now = time.time()
+    with _EXPORT_TASKS_LOCK:
+        stale_ids = [tid for tid, t in export_tasks.items() if now - float(t.get("created_at") or 0) > 3600]
+        for tid in stale_ids:
+            export_tasks.pop(tid, None)
+    try:
+        static_dir = "app/static"
+        for fn in os.listdir(static_dir):
+            if fn.lower().endswith(".xlsx") and fn.startswith("Shopee_Mass_Upload_"):
+                fp = os.path.join(static_dir, fn)
+                if os.path.isfile(fp) and now - os.path.getmtime(fp) > 7200:
+                    try:
+                        os.remove(fp)
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+
+
+def _build_content_disposition(safe_name: str) -> str:
+    ascii_name = re.sub(r'[^a-zA-Z0-9._-]', '_', safe_name) or "Shopee_Export.xlsx"
+    encoded = urllib.parse.quote(safe_name)
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
+
 
 @app.post("/api/export")
 def api_export(req: ExportRequest, request: Request, authorization: Optional[str] = Header(None)):
-    # Requires logged-in user
     require_auth(request, authorization)
     if not req.items:
         raise HTTPException(status_code=400, detail="No items to export")
+    _prune_old_exports()
     items_data = [item.dict() for item in req.items]
-    target_shop = get_shop(req.shop_id or "shop_1")
+    sid = req.shop_id or "shop_1"
+    target_shop = get_shop(sid)
     eff_shop_name = req.shop_name or target_shop.get("brand_display") or "MEGATOOL"
     
     task_id = str(uuid.uuid4())[:12]
-    export_tasks[task_id] = {
-        "status": "processing",
-        "current": 0,
-        "total": len(items_data),
-        "percent": 0,
-        "sku": "",
-        "download_url": None,
-        "created_at": time.time()
-    }
+    # Build unique per-task safe filename so concurrent exports NEVER overwrite each other!
+    raw_base = os.path.basename(str(req.filename or "Shopee_Mass_Upload_Batch_Auto.xlsx").replace("\\", "/"))
+    safe_stem = re.sub(r'[^a-zA-Z0-9._-]', '_', os.path.splitext(raw_base)[0]).lstrip('.') or "Shopee_Mass_Upload_Batch"
+    unique_export_filename = f"{safe_stem}_{task_id}.xlsx"
+
+    with _EXPORT_TASKS_LOCK:
+        export_tasks[task_id] = {
+            "status": "processing",
+            "current": 0,
+            "total": len(items_data),
+            "percent": 0,
+            "sku": "",
+            "download_url": None,
+            "warnings": [],
+            "uguu_count": 0,
+            "created_at": time.time()
+        }
 
     def run_worker():
         def progress(cur, tot, sku):
-            if task_id in export_tasks:
-                export_tasks[task_id]["current"] = cur
-                export_tasks[task_id]["total"] = tot
-                export_tasks[task_id]["percent"] = min(int((cur / max(tot, 1)) * 95), 95)
-                export_tasks[task_id]["sku"] = sku
+            with _EXPORT_TASKS_LOCK:
+                if task_id in export_tasks:
+                    export_tasks[task_id]["current"] = cur
+                    export_tasks[task_id]["total"] = tot
+                    export_tasks[task_id]["percent"] = min(int((cur / max(tot, 1)) * 95), 95)
+                    export_tasks[task_id]["sku"] = sku
 
         try:
             eff_export_mode = req.export_mode or ("variations" if req.is_variation_group else "smart_mixed")
+            export_meta = {}
             file_url = export_shopee_batch(
                 items_data, 
-                req.filename, 
+                unique_export_filename, 
                 shop_name=eff_shop_name,
                 is_variation_group=req.is_variation_group or False,
                 export_mode=eff_export_mode,
@@ -1757,10 +1799,11 @@ def api_export(req: ExportRequest, request: Request, authorization: Optional[str
                 variation_group_name=req.variation_group_name or "รุ่นสินค้า",
                 comparison_card_url=req.comparison_card_url,
                 include_comparison=req.include_comparison if req.include_comparison is not None else True,
-                progress_callback=progress
+                progress_callback=progress,
+                shop_id=sid,
+                meta_out=export_meta,
             )
             exp_fname = os.path.basename(file_url)
-            # Backup latest ~120KB Excel into Neon PostgreSQL BEFORE marking status="completed"
             try:
                 import base64
                 exp_local = os.path.join("app/static", exp_fname)
@@ -1773,24 +1816,29 @@ def api_export(req: ExportRequest, request: Request, authorization: Optional[str
                         })
             except Exception as be:
                 print("Backup last_shopee_export warning:", be)
-            # CRITICAL: Set download_url & 100% BEFORE setting status="completed" so polling never sees completed+null!
-            export_tasks[task_id]["download_url"] = f"/api/download-export/{exp_fname}"
-            export_tasks[task_id]["current"] = len(items_data)
-            export_tasks[task_id]["total"] = len(items_data)
-            export_tasks[task_id]["percent"] = 100
-            export_tasks[task_id]["sku"] = ""
-            export_tasks[task_id]["status"] = "completed"
+            # CRITICAL: Set download_url, warnings & 100% BEFORE setting status="completed"
+            with _EXPORT_TASKS_LOCK:
+                export_tasks[task_id]["download_url"] = f"/api/download-export/{exp_fname}"
+                export_tasks[task_id]["warnings"] = export_meta.get("warnings", [])
+                export_tasks[task_id]["uguu_count"] = export_meta.get("uguu_count", 0)
+                export_tasks[task_id]["current"] = len(items_data)
+                export_tasks[task_id]["total"] = len(items_data)
+                export_tasks[task_id]["percent"] = 100
+                export_tasks[task_id]["sku"] = ""
+                export_tasks[task_id]["status"] = "completed"
         except Exception as e:
             print(f"Export task {task_id} failed:", e)
-            export_tasks[task_id]["status"] = "error"
-            export_tasks[task_id]["message"] = str(e)
+            with _EXPORT_TASKS_LOCK:
+                export_tasks[task_id]["status"] = "error"
+                export_tasks[task_id]["message"] = str(e)
 
     threading.Thread(target=run_worker, daemon=True).start()
     return {"task_id": task_id}
 
 @app.get("/api/export-progress/{task_id}")
-def api_export_progress(task_id: str):
-    task = export_tasks.get(task_id)
+def api_export_progress(task_id: str, user: dict = Depends(require_auth)):
+    with _EXPORT_TASKS_LOCK:
+        task = dict(export_tasks[task_id]) if task_id in export_tasks else None
     if not task:
         raise HTTPException(status_code=404, detail="Export task not found")
     return task
@@ -1812,16 +1860,14 @@ def api_download_latest_export_landing():
     )
 
 @app.get("/api/download-export/latest-file")
-def api_download_latest_export():
+def api_download_latest_export(user: dict = Depends(require_auth)):
     """Downloads the most recently generated Shopee Excel directly from Neon-backed last_shopee_export.json."""
     try:
         import base64
-        backup_p = os.path.join("app/data", "last_shopee_export.json")
-        if os.path.exists(backup_p):
-            with open(backup_p, "r", encoding="utf-8") as bf:
-                bdata = json.load(bf)
-            if isinstance(bdata, dict) and bdata.get("filename") and bdata.get("b64"):
-                safe_name = os.path.basename(bdata["filename"])
+        bdata = load_json_store("last_shopee_export.json", default=dict)
+        if isinstance(bdata, dict) and bdata.get("filename") and bdata.get("b64"):
+            safe_name = os.path.basename(bdata["filename"])
+            if safe_name.lower().endswith(".xlsx"):
                 local_path = os.path.join("app/static", safe_name)
                 if not os.path.exists(local_path):
                     os.makedirs(os.path.dirname(local_path), exist_ok=True)
@@ -1832,7 +1878,7 @@ def api_download_latest_export():
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     filename=safe_name,
                     headers={
-                        "Content-Disposition": f'attachment; filename="{safe_name}"',
+                        "Content-Disposition": _build_content_disposition(safe_name),
                         "Cache-Control": "no-store"
                     }
                 )
@@ -1841,23 +1887,22 @@ def api_download_latest_export():
     raise HTTPException(status_code=404, detail="ยังไม่พบไฟล์ Excel ล่าสุด กรุณากดสร้างไฟล์ใหม่ครับ")
 
 @app.get("/api/download-export/{filename}")
-def api_download_export(filename: str):
-    safe_name = os.path.basename(filename)
-    if not safe_name.lower().endswith(".xlsx"):
+def api_download_export(filename: str, user: dict = Depends(require_auth)):
+    safe_name = os.path.basename(filename.replace("\\", "/"))
+    if not safe_name or safe_name != filename or ".." in safe_name or not safe_name.lower().endswith(".xlsx"):
         raise HTTPException(status_code=400, detail="Invalid export filename")
-    local_path = os.path.join("app/static", safe_name)
+    static_real = os.path.realpath("app/static")
+    local_path = os.path.realpath(os.path.join(static_real, safe_name))
+    if not local_path.startswith(static_real + os.sep):
+        raise HTTPException(status_code=400, detail="Invalid export filename")
     if not os.path.exists(local_path):
-        # Recover from Neon-backed last_shopee_export.json if Render restarted since generation
         try:
             import base64
-            backup_p = os.path.join("app/data", "last_shopee_export.json")
-            if os.path.exists(backup_p):
-                with open(backup_p, "r", encoding="utf-8") as bf:
-                    bdata = json.load(bf)
-                if isinstance(bdata, dict) and bdata.get("filename") == safe_name and bdata.get("b64"):
-                    os.makedirs(os.path.dirname(local_path), exist_ok=True)
-                    with open(local_path, "wb") as out_f:
-                        out_f.write(base64.b64decode(bdata["b64"]))
+            bdata = load_json_store("last_shopee_export.json", default=dict)
+            if isinstance(bdata, dict) and bdata.get("filename") == safe_name and bdata.get("b64"):
+                os.makedirs(os.path.dirname(local_path), exist_ok=True)
+                with open(local_path, "wb") as out_f:
+                    out_f.write(base64.b64decode(bdata["b64"]))
         except Exception as re_err:
             print("Recover export from Neon backup failed:", re_err)
     if not os.path.exists(local_path):
@@ -1867,7 +1912,7 @@ def api_download_export(filename: str):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename=safe_name,
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "Content-Disposition": _build_content_disposition(safe_name),
             "Cache-Control": "no-store"
         }
     )
@@ -1880,25 +1925,19 @@ class BatchAutoSpecRequest(BaseModel):
     force_regenerate: Optional[bool] = False
 
 @app.post("/api/cart/batch-auto-spec")
-def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
+def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(require_auth)):
     """Generates Ultra-HD 2400x2400 Auto-Spec covers for all items in the cart, uploads to CDN, and saves 100% online."""
     import hashlib
     from datetime import datetime
-    from concurrent.futures import ThreadPoolExecutor
-    from app.ktw_service import get_product_detail, prefetch_product_details, clean_brand_name, extract_product_images
-    from app.image_service import generate_cover, upload_to_cdn, get_auto_cover_defaults
+    from app.ktw_service import prefetch_product_details
+    from app.image_service import get_auto_cover_defaults, AUTO_SPEC_TYPO_VER, enrich_spec_cards, is_stale_truncated_category
 
     sid = req.shop_id or "shop_1"
     s_name = req.shop_name or ("BIGPOWER TOOLS" if sid == "shop_2" else "MEGATOOL")
 
-    cart_file = "app/data/cart.json"
-    cart_data = {"shop_1": [], "shop_2": []}
-    if os.path.exists(cart_file):
-        try:
-            with open(cart_file, "r", encoding="utf-8") as f:
-                cart_data = json.load(f)
-        except Exception as e:
-            print("Error loading cart.json in batch-auto-spec:", e)
+    cart_data = load_json_store("cart.json", default=lambda: {"shop_1": [], "shop_2": []}, raise_on_corrupt=True)
+    if not isinstance(cart_data, dict):
+        cart_data = {"shop_1": [], "shop_2": []}
 
     if req.items and isinstance(req.items, list) and len(req.items) > 0:
         cart_data[sid] = req.items
@@ -1907,27 +1946,21 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
     if not items_list:
         return {"success": True, "processed": 0, "items": [], "saved_covers": _load_saved_covers_db()}
 
-    cust_file = "app/data/cover_customizations.json"
-    cust_db = {}
-    if os.path.exists(cust_file):
-        try:
-            with open(cust_file, "r", encoding="utf-8") as f:
-                cust_db = json.load(f)
-        except Exception:
-            pass
+    cust_db = load_json_store("cover_customizations.json", default=dict)
+    if not isinstance(cust_db, dict):
+        cust_db = {}
 
-    saved_db = _load_saved_covers_db()
+    saved_db = _load_saved_covers_db(raise_on_corrupt=True)
     target_skus = set(req.skus) if req.skus else {it.get("sku") for it in items_list if it.get("sku")}
     prefetch_product_details(list(target_skus))
-    db_lock = threading.Lock()
     bg_upload_jobs = []
+    fnames_invalidated = []
 
     def _process_cart_item(item):
         sku = item.get("sku")
         if not sku or sku not in target_skus:
             return False
 
-        # If user explicitly set item to use original raw cover, do not overwrite unless forced
         if item.get("use_template") is False and not req.force_regenerate:
             return False
 
@@ -1940,7 +1973,6 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
             else:
                 imgs = extract_product_images(detail)
 
-            # Core Rule: ALWAYS use Image 1 (imgs[0]) as the primary raw source photo for cover creation
             raw_img = imgs[0] if imgs else (item.get("image") or item.get("selected_image") or "")
             if "iili.io" in str(raw_img) or "/static/covers/" in str(raw_img):
                 if imgs:
@@ -1951,7 +1983,6 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
             brand = item.get("brand") or clean_brand_name(detail.get("manufacturer"), sku)
             cust_item = cust_db.get(sku) if isinstance(cust_db.get(sku), dict) else {}
             defaults = get_auto_cover_defaults(sku, detail=detail, shop_name=s_name)
-            from app.image_service import AUTO_SPEC_TYPO_VER, enrich_spec_cards, is_stale_truncated_category
             c_model = cust_item.get("custom_model") or item.get("custom_model") or defaults.get("model_name")
             raw_saved_cat = cust_item.get("custom_category") or item.get("custom_category")
             if raw_saved_cat and not is_stale_truncated_category(raw_saved_cat, c_model or ""):
@@ -1966,12 +1997,14 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
             badge = item.get("badge") or "มีสต็อกพร้อมส่งทันที"
 
             shop_str = re.sub(r'[^a-zA-Z0-9]', '', s_name).lower()[:12] or "megatool"
-            extra_hash = f"{c_model}_{c_cat}_{c_pills}_{c_cards}_{c_s1}_{c_s2}"
+            extra_hash = f"{brand}_{c_model}_{c_cat}_{c_pills}_{c_cards}_{c_s1}_{c_s2}"
             url_hash = hashlib.md5(f"{raw_img}_{badge}_{s_name}_auto_spec_{AUTO_SPEC_TYPO_VER}_{extra_hash}".encode('utf-8')).hexdigest()[:8]
-            out_fn = f"{sku}_{shop_str}_auto_spec_{url_hash}_preview.jpg"
-            out_path = f"app/static/covers/{out_fn}"
+            safe_sku = _safe_sku_for_filename(sku)
+            out_fn = f"{safe_sku}_{shop_str}_auto_spec_{url_hash}_preview.jpg"
+            out_path = os.path.join("app/static/covers", out_fn)
             clean_url = f"/static/covers/{out_fn}"
 
+            fnames_invalidated.append(out_fn)
             generate_cover(
                 raw_img,
                 out_path,
@@ -2008,17 +2041,15 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
                 },
                 "created_at": datetime.now().isoformat()
             }
-            with db_lock:
-                if sku not in saved_db:
-                    saved_db[sku] = []
-                # Always ADD newly generated cover at #1 while keeping any previous saved covers intact (only dedupe exact URL)
-                saved_db[sku] = [
-                    c for c in saved_db[sku]
-                    if not (isinstance(c, dict) and c.get("url", "").split("?")[0] == clean_url)
-                ]
-                saved_db[sku].insert(0, entry)
-                saved_db[sku] = saved_db[sku][:15]
-                bg_upload_jobs.append((out_path, sku, clean_url))
+            if sku not in saved_db:
+                saved_db[sku] = []
+            saved_db[sku] = [
+                c for c in saved_db[sku]
+                if not (isinstance(c, dict) and c.get("url", "").split("?")[0] == clean_url)
+            ]
+            saved_db[sku].insert(0, entry)
+            saved_db[sku] = saved_db[sku][:15]
+            bg_upload_jobs.append((out_path, sku, clean_url))
 
             item["selected_image"] = clean_url
             item["image"] = clean_url
@@ -2032,14 +2063,8 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
             item["custom_category"] = c_cat
             item["custom_hero_pills"] = c_pills
             item["custom_spec_cards"] = c_cards
-            try:
-                import gc
-                from app.image_service import _HERO_PRODUCT_CACHE, _RAW_IMG_CACHE
-                _HERO_PRODUCT_CACHE.clear()
-                _RAW_IMG_CACHE.clear()
-                gc.collect()
-            except Exception:
-                pass
+            clear_image_caches()
+            gc.collect()
             return True
         except Exception as e:
             print(f"Batch Auto-Spec failed for {sku}: {e}")
@@ -2050,10 +2075,13 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest):
         if _process_cart_item(it):
             processed_count += 1
 
-    _save_saved_covers_db(saved_db)
-    save_json_store("cart.json", cart_data)
+    if fnames_invalidated:
+        invalidate_cdn_cache(filenames=fnames_invalidated, flush_db=True)
 
-    # Single serialized background CDN queue worker (prevents spawning 18 parallel threads & RAM spikes on 512MB Render)
+    _save_saved_covers_db(saved_db)
+    with get_store_lock("cart.json"):
+        save_json_store("cart.json", cart_data)
+
     if bg_upload_jobs:
         _enqueue_batch_cdn_uploads(bg_upload_jobs, sid)
 
@@ -2082,43 +2110,42 @@ def _enqueue_batch_cdn_uploads(jobs, target_sid):
 
 
 def _batch_cdn_worker_loop():
-    from app.image_service import upload_to_cdn, flush_cdn_cache_to_db
-    cart_file = "app/data/cart.json"
     while True:
         try:
             fpath, target_sku, target_clean_url, target_sid = _BATCH_CDN_Q.get()
             try:
                 cdn_res = upload_to_cdn(fpath, max_retries=2, force=True)
-                if cdn_res and cdn_res.startswith("http"):
+                if cdn_res and cdn_res.startswith("http") and "onrender.com" not in cdn_res:
+                    flush_cdn_cache_to_db()
+                    with get_store_lock("saved_covers.json"):
+                        cur_db = _load_saved_covers_db(raise_on_corrupt=True)
+                        if target_sku in cur_db:
+                            for it in cur_db[target_sku]:
+                                if isinstance(it, dict) and it.get("url", "").split("?")[0] == target_clean_url:
+                                    it["cdn_url"] = cdn_res
+                                    break
+                            _save_saved_covers_db(cur_db)
                     try:
-                        flush_cdn_cache_to_db()
-                    except Exception:
-                        pass
-                    cur_db = _load_saved_covers_db()
-                    if target_sku in cur_db:
-                        for it in cur_db[target_sku]:
-                            if isinstance(it, dict) and it.get("url", "").split("?")[0] == target_clean_url:
-                                it["cdn_url"] = cdn_res
-                                break
-                        _save_saved_covers_db(cur_db)
-                    try:
-                        if os.path.exists(cart_file):
-                            with open(cart_file, "r", encoding="utf-8") as cf:
-                                c_all = json.load(cf)
-                            changed = False
-                            for ci in c_all.get(target_sid, []):
-                                if ci.get("sku") == target_sku and str(ci.get("selected_image", "")).split("?")[0] == target_clean_url:
-                                    ci["cdn_url"] = cdn_res
-                                    changed = True
-                            if changed:
-                                save_json_store("cart.json", c_all)
-                    except Exception:
-                        pass
+                        with get_store_lock("cart.json"):
+                            c_all = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+                            if isinstance(c_all, dict):
+                                changed = False
+                                shop_keys = [target_sid] if target_sid else list(c_all.keys())
+                                for s_k in shop_keys:
+                                    for ci in (c_all.get(s_k) or []):
+                                        if isinstance(ci, dict) and ci.get("sku") == target_sku and str(ci.get("selected_image", "")).split("?")[0] == target_clean_url:
+                                            ci["cdn_url"] = cdn_res
+                                            changed = True
+                                if changed:
+                                    save_json_store("cart.json", c_all)
+                    except Exception as e_cart:
+                        print(f"Background CDN cart update warning ({target_sku}): {e_cart}")
             except Exception as ue:
                 print(f"Background batch CDN upload skipped for {target_sku}: {ue}")
             finally:
                 _BATCH_CDN_Q.task_done()
-        except Exception:
+        except Exception as e_loop:
+            print(f"Background CDN worker loop warning: {e_loop}")
             time.sleep(1)
 
 @app.get("/api/db/status")
