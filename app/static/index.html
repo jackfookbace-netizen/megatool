@@ -1037,6 +1037,14 @@
                             <span x-text="syncingShopeeExcel ? 'กำลังซิงค์ชื่อ...' : '📥 ซิงค์ชื่อล่าสุดจาก Shopee (Excel)'"></span>
                         </button>
 
+                        <!-- Clone All Listed to Another Shop Button (1-Click Full Store Mirror) -->
+                        <button type="button" @click="openCloneAllModal()" x-show="listedProducts.length > 0 && selectedListedSkus.length === 0 && Object.keys(shops || {}).length > 1"
+                                class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer"
+                                title="คัดลอกสินค้าทั้งหมดของร้านนี้ไปยังอีกร้านหนึ่ง (เลือกเหมือนร้านเดิมเป๊ะ ต่างแค่ Template ร้านได้)">
+                            <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                            <span>📋 Clone ทั้งร้าน (<span x-text="listedProducts.length"></span>) → อีกร้าน</span>
+                        </button>
+
                         <!-- Batch Clone Button -->
                         <button @click="openBatchCloneModal()" x-show="selectedListedSkus.length > 0"
                                 class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer">
@@ -2138,9 +2146,40 @@
                     </div>
 
                     <!-- Items Selected Count -->
-                    <div class="text-xs text-slate-700 bg-blue-50/70 border border-blue-200/80 rounded-xl p-3 flex items-center justify-between">
-                        <span>จำนวนสินค้าที่จะ Clone:</span>
-                        <span class="font-bold text-blue-700 font-mono" x-text="cloneForm.skus.length + ' รายการ (' + cloneForm.skus.join(', ') + ')'"></span>
+                    <div class="text-xs text-slate-700 bg-blue-50/70 border border-blue-200/80 rounded-xl p-3 flex items-center justify-between gap-2">
+                        <span class="shrink-0">จำนวนสินค้าที่จะ Clone:</span>
+                        <span class="font-bold text-blue-700 font-mono text-right truncate"
+                              x-text="cloneForm.skus.length + ' รายการ' + (cloneForm.skus.length <= 4 ? ' (' + cloneForm.skus.join(', ') + ')' : ' (' + cloneForm.skus.slice(0, 3).join(', ') + ' และอีก ' + (cloneForm.skus.length - 3) + ' รายการ)')"></span>
+                    </div>
+
+                    <!-- Clone Mode Selector -->
+                    <div class="space-y-1.5">
+                        <label class="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
+                            <i data-lucide="layers" class="w-3.5 h-3.5 text-blue-600"></i>
+                            <span>รูปแบบการคัดลอกสินค้า:</span>
+                        </label>
+                        <div class="space-y-1.5 bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-xs">
+                            <label class="flex items-start space-x-2 cursor-pointer p-1.5 rounded-lg hover:bg-white border"
+                                   :class="cloneForm.clone_mode === 'exact_template_only' ? 'bg-white border-blue-300 shadow-2xs' : 'border-transparent'">
+                                <input type="radio" value="exact_template_only" x-model="cloneForm.clone_mode"
+                                       @change="cloneForm.price_mode = 'match_source'; cloneForm.add_to_cart = true"
+                                       class="text-blue-600 mt-0.5">
+                                <div>
+                                    <span class="font-bold text-blue-900">✨ เหมือนร้านต้นทางทุกอย่าง ต่างแค่ Template ร้าน (แนะนำ)</span>
+                                    <span class="text-[10.5px] text-slate-500 block mt-0.5">ราคาเท่ากัน • ชื่อ SEO เหมือนกัน • สเปกปกและลำดับรูปมุมเหมือนกัน • คงกลุ่มรุ่นย่อย เปลี่ยนเฉพาะกรอบ/โลโก้เป็นร้านปลายทาง</span>
+                                </div>
+                            </label>
+                            <label class="flex items-start space-x-2 cursor-pointer p-1.5 rounded-lg hover:bg-white border"
+                                   :class="cloneForm.clone_mode === 'anti_duplicate' ? 'bg-white border-blue-300 shadow-2xs' : 'border-transparent'">
+                                <input type="radio" value="anti_duplicate" x-model="cloneForm.clone_mode"
+                                       @change="cloneForm.price_mode = 'auto'"
+                                       class="text-blue-600 mt-0.5">
+                                <div>
+                                    <span class="font-medium text-slate-800">🛡️ โหมดปรับแต่งกันซ้ำอัตโนมัติ (Anti-Duplicate)</span>
+                                    <span class="text-[10.5px] text-slate-400 block mt-0.5">สลับคำนำหน้าชื่อ + สลับรูปมุมที่ 2 + คำนวณราคาใหม่ตามสูตรร้านปลายทาง</span>
+                                </div>
+                            </label>
+                        </div>
                     </div>
 
                     <!-- Pricing Rule Option -->
@@ -2151,28 +2190,37 @@
                         </label>
                         <div class="space-y-1 bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-xs">
                             <label class="flex items-center space-x-2 cursor-pointer p-1 rounded hover:bg-white">
-                                <input type="radio" value="auto" x-model="cloneForm.price_mode" class="text-blue-600">
-                                <div>
-                                    <span class="font-medium text-slate-800">คำนวณอัตโนมัติตามสูตรร้านใหม่ (แนะนำ)</span>
-                                    <span class="text-[10px] text-slate-400 block" x-text="'กำไร ' + Math.round((shops[cloneForm.to_shop_id]?.profit_margin || 0.08) * 100) + '% + ค่าธรรมเนียม 28%'"></span>
-                                </div>
+                                <input type="radio" value="match_source" x-model="cloneForm.price_mode" class="text-blue-600">
+                                <span class="font-medium text-slate-800">ใช้ราคาเท่ากับร้านต้นทางเป๊ะ (ค่อยมาปรับทีหลังได้)</span>
                             </label>
                             <label class="flex items-center space-x-2 cursor-pointer p-1 rounded hover:bg-white">
-                                <input type="radio" value="match_source" x-model="cloneForm.price_mode" class="text-blue-600">
-                                <span class="font-medium text-slate-800">ใช้ราคาเท่ากับร้านต้นทาง</span>
+                                <input type="radio" value="auto" x-model="cloneForm.price_mode" class="text-blue-600">
+                                <div>
+                                    <span class="font-medium text-slate-800">คำนวณอัตโนมัติตามสูตรร้านปลายทาง</span>
+                                    <span class="text-[10px] text-slate-400 block" x-text="'กำไร ' + Math.round((shops[cloneForm.to_shop_id]?.profit_margin || 0.08) * 100) + '% + ค่าธรรมเนียม ' + Math.round((shops[cloneForm.to_shop_id]?.fee_rate || 0.28) * 100) + '%'"></span>
+                                </div>
                             </label>
                         </div>
                     </div>
 
-                    <!-- Smart Safety Features -->
-                    <div class="bg-amber-50/80 border border-amber-200 rounded-xl p-3 space-y-1.5">
+                    <!-- Send directly to target shop cart -->
+                    <label class="flex items-start space-x-2.5 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 cursor-pointer text-xs">
+                        <input type="checkbox" x-model="cloneForm.add_to_cart" class="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 mt-0.5">
+                        <div>
+                            <span class="font-bold text-emerald-900">🛒 ส่งเข้าตะกร้าร้านปลายทางทันที</span>
+                            <span class="text-[10.5px] text-emerald-700 block mt-0.5">พร้อมกด "✨ แต่งปก Auto-Spec ทั้งตะกร้า" (ธีมสี/กรอบร้านปลายทาง 2400×2400) และส่งออก Excel ยิง Shopee ได้เลย</span>
+                        </div>
+                    </label>
+
+                    <!-- Safety Guarantee Box -->
+                    <div class="bg-amber-50/80 border border-amber-200 rounded-xl p-3 space-y-1">
                         <div class="text-[11px] font-bold text-amber-800 flex items-center space-x-1">
                             <i data-lucide="shield-check" class="w-3.5 h-3.5 text-amber-600"></i>
-                            <span>ระบบป้องกันการโดน Shopee ตรวจจับสินค้าซ้ำซ้อน (Anti-Duplicate):</span>
+                            <span>ปลอดภัย 100% — ไม่แตะข้อมูลร้านต้นทาง:</span>
                         </div>
-                        <ul class="text-[11px] text-amber-900 space-y-1 list-disc list-inside">
-                            <li>สลับคำนำหน้าชื่อเป็น <code class="bg-white/90 px-1 py-0.2 rounded font-bold" x-text="shops[cloneForm.to_shop_id]?.title_prefix || '[ส่งด่วนแท้ศูนย์]'"></code></li>
-                            <li>สลับรูปหน้าปกเป็นรูปมุมอื่น หรือรูปเปรียบเทียบ (Collage) อัตโนมัติ</li>
+                        <ul class="text-[11px] text-amber-900 space-y-0.5 list-disc list-inside">
+                            <li>ข้อมูลสินค้า ราคา ชื่อ SEO ตะกร้า และรูปปกของร้านต้นทางจะอยู่ครบเหมือนเดิมทุกประการ</li>
+                            <li>แกลเลอรีรูปปกแยกตามร้าน (ปกร้านเดิมกับปกร้านใหม่ไม่ปนกัน และล้างปกไม่กระทบข้ามร้าน)</li>
                             <li>ตัดสต็อกตรงจากคลัง KTW เรียลไทม์ ซิงก์พร้อมกันทั้ง 2 ร้าน</li>
                         </ul>
                     </div>
@@ -3875,7 +3923,9 @@
                     skus: [],
                     from_shop_id: 'shop_1',
                     to_shop_id: 'shop_2',
-                    price_mode: 'auto',
+                    clone_mode: 'exact_template_only',
+                    price_mode: 'match_source',
+                    add_to_cart: true,
                     custom_price: 0,
                     custom_name: '',
                     custom_image: ''
@@ -3910,6 +3960,11 @@
                 activeDetailProduct: null,
                 loadingDetail: false,
                 selectedDetailImageIndex: 0,
+
+                getSavedCoversStorageKey(shopId = null) {
+                    const sid = shopId || this.activeShopId || 'shop_1';
+                    return sid === 'shop_1' ? 'megatool_saved_covers' : `megatool_saved_covers_${sid}`;
+                },
 
                 stripHtml(raw) {
                     if (!raw) return '';
@@ -4063,17 +4118,18 @@
                     const seq = this._shopSwitchSeq;
                     this.loadingCart = true;
                     try {
-                        fetch('/api/saved-covers', { headers: this.getHeaders() })
+                        const scStorageKey = this.getSavedCoversStorageKey(targetShop);
+                        fetch(`/api/saved-covers?shop_id=${encodeURIComponent(targetShop)}`, { headers: this.getHeaders() })
                             .then(r => r.ok ? r.json() : null)
                             .then(scData => {
                                 if (scData && scData.saved_covers && typeof scData.saved_covers === 'object') {
                                     try {
-                                        let cur = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
-                                        const merged = { ...cur, ...scData.saved_covers };
-                                        for (const k of Object.keys(merged)) {
-                                            merged[k] = this.deduplicateSavedCovers(merged[k]);
+                                        // Server is authoritative per shop so shop_1 and shop_2 covers never mix!
+                                        const cleanMap = {};
+                                        for (const [k, v] of Object.entries(scData.saved_covers)) {
+                                            cleanMap[k] = this.deduplicateSavedCovers(v);
                                         }
-                                        localStorage.setItem('megatool_saved_covers', JSON.stringify(merged));
+                                        localStorage.setItem(scStorageKey, JSON.stringify(cleanMap));
                                     } catch (e) {}
                                 }
                             })
@@ -4555,7 +4611,22 @@
                     this.cloneForm.from_shop_id = this.activeShopId;
                     const otherShop = Object.keys(this.shops || {}).find(id => id !== this.activeShopId);
                     this.cloneForm.to_shop_id = otherShop || (this.activeShopId === 'shop_1' ? 'shop_2' : 'shop_1');
-                    this.cloneForm.price_mode = 'auto';
+                    this.cloneForm.clone_mode = 'exact_template_only';
+                    this.cloneForm.price_mode = 'match_source';
+                    this.cloneForm.add_to_cart = true;
+                    this.showCloneModal = true;
+                    this.$nextTick(() => lucide.createIcons());
+                },
+
+                openCloneAllModal() {
+                    if (!this.listedProducts || this.listedProducts.length === 0) return;
+                    this.cloneForm.skus = this.listedProducts.map(i => i.sku).filter(Boolean);
+                    this.cloneForm.from_shop_id = this.activeShopId;
+                    const otherShop = Object.keys(this.shops || {}).find(id => id !== this.activeShopId);
+                    this.cloneForm.to_shop_id = otherShop || (this.activeShopId === 'shop_1' ? 'shop_2' : 'shop_1');
+                    this.cloneForm.clone_mode = 'exact_template_only';
+                    this.cloneForm.price_mode = 'match_source';
+                    this.cloneForm.add_to_cart = true;
                     this.showCloneModal = true;
                     this.$nextTick(() => lucide.createIcons());
                 },
@@ -4666,7 +4737,7 @@
                 },
 
                 async executeClone() {
-                    if (!this.cloneForm.skus || this.cloneForm.skus.length === 0) return;
+                    if (!this.cloneForm.skus || this.cloneForm.skus.length === 0 || this.cloning) return;
                     this.cloning = true;
                     try {
                         const res = await fetch('/api/shops/clone', {
@@ -4679,19 +4750,27 @@
                                 skus: this.cloneForm.skus,
                                 from_shop_id: this.cloneForm.from_shop_id,
                                 to_shop_id: this.cloneForm.to_shop_id,
-                                price_mode: this.cloneForm.price_mode
+                                clone_mode: this.cloneForm.clone_mode || 'exact_template_only',
+                                price_mode: this.cloneForm.price_mode || 'match_source',
+                                add_to_cart: Boolean(this.cloneForm.add_to_cart)
                             })
                         });
-                        const data = await res.json();
-                        if (res.ok && data.success) {
+                        const data = await this.safeReadJson(res);
+                        if (res.ok && data && data.success) {
                             const targetName = this.shops[this.cloneForm.to_shop_id]?.name || 'ร้านใหม่';
-                            alert(`✅ สำเร็จ! Clone สินค้า ${data.cloned_count} รายการไปยัง "${targetName}" เรียบร้อยแล้ว`);
+                            const openCartAfter = Boolean(this.cloneForm.add_to_cart);
+                            const cartMsg = openCartAfter
+                                ? `\n\n🛒 ส่งเข้าตะกร้าร้าน "${targetName}" ให้แล้ว ${data.cart_added || data.cloned_count} รายการ\nกดปุ่ม "✨ แต่งปก Auto-Spec ทั้งตะกร้า (1-Click)" เพื่อสร้างปกกรอบธีมร้าน "${targetName}" ได้เลยครับ!`
+                                : '';
+                            alert(`✅ สำเร็จ! Clone สินค้า ${data.cloned_count} รายการไปยัง "${targetName}" เรียบร้อยแล้ว${cartMsg}`);
                             this.showCloneModal = false;
                             this.selectedListedSkus = [];
-                            // Switch to the target shop to view the cloned items
                             await this.switchShop(this.cloneForm.to_shop_id);
+                            if (openCartAfter) {
+                                this.openQueueModal();
+                            }
                         } else {
-                            alert('❌ เกิดข้อผิดพลาด: ' + (data.detail || 'ไม่สามารถ Clone ได้'));
+                            alert('❌ เกิดข้อผิดพลาด: ' + ((data && data.detail) || `HTTP ${res.status}`));
                         }
                     } catch (e) {
                         alert('❌ เกิดข้อผิดพลาด: ' + e.message);
@@ -5332,13 +5411,14 @@ toggleListedSort(field) {
                         }
                         const resetMap = data.reset_map || {};
 
-                        // 1. Remove ONLY cart SKUs from localStorage['megatool_saved_covers']
+                        // 1. Remove ONLY cart SKUs from THIS shop's saved covers localStorage (never touches other shop!)
                         try {
-                            const localSc = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
+                            const scKey = this.getSavedCoversStorageKey(shopId);
+                            const localSc = JSON.parse(localStorage.getItem(scKey) || '{}');
                             for (const sku of skus) {
                                 delete localSc[sku];
                             }
-                            localStorage.setItem('megatool_saved_covers', JSON.stringify(localSc));
+                            localStorage.setItem(scKey, JSON.stringify(localSc));
                         } catch (e) {}
 
                         // 2. Revert ONLY cover image references on cart items (never touch titles, prices, costs, raw KTW photos)
@@ -5516,13 +5596,14 @@ toggleListedSort(field) {
                                 }
                                 if (data.saved_covers && typeof data.saved_covers === 'object') {
                                     try {
-                                        let allSaved = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
+                                        const scKey = this.getSavedCoversStorageKey(shopId);
+                                        let allSaved = JSON.parse(localStorage.getItem(scKey) || '{}');
                                         for (const [k, v] of Object.entries(data.saved_covers)) {
                                             if (Array.isArray(v)) {
                                                 allSaved[k] = this.deduplicateSavedCovers(v);
                                             }
                                         }
-                                        localStorage.setItem('megatool_saved_covers', JSON.stringify(allSaved));
+                                        localStorage.setItem(scKey, JSON.stringify(allSaved));
                                     } catch (e) {}
                                 }
                             } else {
@@ -5660,18 +5741,26 @@ toggleListedSort(field) {
                     const filtered = this.getFilteredListedProducts();
                     if (!filtered || filtered.length === 0) return [];
 
+                    const gidCounts = {};
+                    for (const it of filtered) {
+                        const g = (it.group_id || '').trim();
+                        if (g) gidCounts[g] = (gidCounts[g] || 0) + 1;
+                    }
+
                     const groupMap = new Map();
                     for (const item of filtered) {
                         const url = (item.shopee_url || '').trim();
                         const normUrl = this.normalizeShopeeUrl(url);
+                        const gid = (item.group_id || '').trim();
                         const isSharedUrl = normUrl && normUrl !== 'https://shopee.co.th' && normUrl !== 'http://shopee.co.th' && this.getSharedLinkCount(url) > 1;
-                        const groupKey = isSharedUrl ? normUrl : `single_${item.sku}`;
+                        const isSharedGid = Boolean(gid && gidCounts[gid] > 1);
+                        const groupKey = isSharedUrl ? normUrl : (isSharedGid ? `gid_${gid}` : `single_${item.sku}`);
 
                         if (!groupMap.has(groupKey)) {
                             groupMap.set(groupKey, {
                                 id: groupKey,
                                 shopee_url: url,
-                                is_grouped: isSharedUrl,
+                                is_grouped: isSharedUrl || isSharedGid,
                                 brand: item.brand || 'KTW',
                                 items: []
                             });
@@ -7272,11 +7361,13 @@ toggleListedSort(field) {
                         localCoverCustom = (sku && allCoverCustom[sku]) || null;
                     } catch (e) {}
 
-                    // Load saved custom covers for this SKU synchronously from localStorage (zero wait, zero reload)
+                    // Load saved custom covers for this SKU & active shop synchronously from localStorage
+                    const activeSid = this.activeShopId || 'shop_1';
+                    const scStorageKey = this.getSavedCoversStorageKey(activeSid);
                     this.savedCoverImages = [];
                     this.activeCustomCoverUrl = null;
                     try {
-                        const allSavedCovers = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
+                        const allSavedCovers = JSON.parse(localStorage.getItem(scStorageKey) || '{}');
                         const localCovers = (sku && allSavedCovers[sku]) || [];
                         this.savedCoverImages = this.deduplicateSavedCovers(Array.isArray(localCovers) ? localCovers : []);
                     } catch (e) {}
@@ -7323,16 +7414,16 @@ toggleListedSort(field) {
                     let serverCoversPromise = Promise.resolve();
                     let serverCustomPromise = Promise.resolve();
                     if (sku) {
-                        serverCoversPromise = fetch(`/api/saved-covers/${encodeURIComponent(sku)}`, { headers: authHdrs })
+                        serverCoversPromise = fetch(`/api/saved-covers/${encodeURIComponent(sku)}?shop_id=${encodeURIComponent(activeSid)}`, { headers: authHdrs })
                             .then(r => r.ok ? r.json() : null)
                             .then(data => {
                                 if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
-                                if (data && Array.isArray(data.covers) && data.covers.length > 0) {
+                                if (data && Array.isArray(data.covers)) {
                                     this.savedCoverImages = this.deduplicateSavedCovers(data.covers);
                                     try {
-                                        let all = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
+                                        let all = JSON.parse(localStorage.getItem(scStorageKey) || '{}');
                                         all[sku] = this.savedCoverImages;
-                                        localStorage.setItem('megatool_saved_covers', JSON.stringify(all));
+                                        localStorage.setItem(scStorageKey, JSON.stringify(all));
                                     } catch (e) {}
 
                                     if (!this.renderedCoverUrl && this.savedCoverImages.length > 0) {
@@ -7801,6 +7892,7 @@ toggleListedSort(field) {
                         image_url: imgUrl,
                         brand: brand,
                         badge_text: this.customBadgeText,
+                        shop_id: this.activeShopId || 'shop_1',
                         shop_name: this.shopName || (this.currentShop && this.currentShop.brand_display) || (this.activeShopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL'),
                         template_type: tmplType,
                         custom_model: (this.customCoverModel && String(this.customCoverModel).trim()) ? String(this.customCoverModel).trim() : undefined,
@@ -8087,16 +8179,18 @@ toggleListedSort(field) {
                     this.savedCoverImages = this.deduplicateSavedCovers(this.savedCoverImages);
                     this.activeCustomCoverUrl = cdnUrl || coverUrl;
                     
+                    const activeSid = this.activeShopId || 'shop_1';
+                    const scKey = this.getSavedCoversStorageKey(activeSid);
                     try {
-                        let all = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
+                        let all = JSON.parse(localStorage.getItem(scKey) || '{}');
                         all[sku] = this.savedCoverImages;
-                        localStorage.setItem('megatool_saved_covers', JSON.stringify(all));
+                        localStorage.setItem(scKey, JSON.stringify(all));
                     } catch (e) {}
                     
                     fetch('/api/saved-covers', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
-                        body: JSON.stringify({ sku: sku, url: coverUrl, cdn_url: cdnUrl, image_url: effSourceUrl, specs: specs })
+                        body: JSON.stringify({ sku: sku, url: coverUrl, cdn_url: cdnUrl, image_url: effSourceUrl, specs: specs, shop_id: activeSid })
                     }).catch(() => {});
                 },
 
@@ -8159,16 +8253,18 @@ toggleListedSort(field) {
                             }
                         }
 
+                        const activeSid = this.activeShopId || 'shop_1';
+                        const scKey = this.getSavedCoversStorageKey(activeSid);
                         try {
-                            let all = JSON.parse(localStorage.getItem('megatool_saved_covers') || '{}');
+                            let all = JSON.parse(localStorage.getItem(scKey) || '{}');
                             all[sku] = this.savedCoverImages;
-                            localStorage.setItem('megatool_saved_covers', JSON.stringify(all));
+                            localStorage.setItem(scKey, JSON.stringify(all));
                         } catch (e) {}
                         
                         fetch('/api/saved-covers', {
                             method: 'DELETE',
                             headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
-                            body: JSON.stringify({ sku: sku, url: url })
+                            body: JSON.stringify({ sku: sku, url: url, shop_id: activeSid })
                         }).catch(() => {});
                     }
                 },

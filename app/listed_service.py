@@ -259,7 +259,9 @@ def save_listed_product(
     image_url: str = "", 
     variation_name: Optional[str] = None,
     cost_price: Optional[float] = None,
-    shop_id: str = "shop_1"
+    shop_id: str = "shop_1",
+    group_id: Optional[str] = None,
+    group_parent_title: Optional[str] = None,
 ) -> dict:
     from app.ktw_service import get_product_detail, clean_brand_name, extract_product_images, DEALER_MASTER_COSTS
     from app.storage_service import get_store_lock, load_json_store, save_json_store
@@ -352,11 +354,16 @@ def save_listed_product(
             resolved_var = (existing.get("variation_name") or "").strip()
         else:
             resolved_var = variation_name.strip()
+
+        resolved_group_id = (existing.get("group_id") or "") if group_id is None else str(group_id).strip()
+        resolved_group_parent_title = (existing.get("group_parent_title") or "") if group_parent_title is None else str(group_parent_title).strip()
         
         item_data = {
             "sku": clean_sku,
             "shopee_url": clean_url or existing.get("shopee_url", ""),
             "variation_name": resolved_var,
+            "group_id": resolved_group_id,
+            "group_parent_title": resolved_group_parent_title,
             "name": raw_ktw_name or clean_sku,
             "ktw_name": raw_ktw_name or clean_sku,
             "shopee_title": active_shopee_title,
@@ -437,17 +444,26 @@ def clone_product_to_shop(
     price_mode: str = "auto",
     custom_price: Optional[float] = None,
     custom_name: Optional[str] = None,
-    custom_image: Optional[str] = None
+    custom_image: Optional[str] = None,
+    clone_mode: str = "anti_duplicate",
+    source_items_cache: Optional[dict] = None,
+    preserve_group_id: Optional[str] = None,
+    preserve_group_parent_title: Optional[str] = None,
 ) -> dict:
     """
-    Clones a product from one shop to another with safety checks:
-    - Auto recalculates price based on destination shop formula (or custom price)
-    - Auto tunes title with distinct SEO keyword structure to avoid Shopee duplicate penalties
-    - Picks alternative angle / collage image if available
+    Clones a product from one shop to another without ever modifying from_shop_id:
+    - clone_mode == "exact_template_only":
+        Mirrors source shop's exact price (if price_mode=='match_source'), exact SEO title,
+        exact primary KTW angle photo (clean raw image so destination shop applies its own
+        template frame/logo!), and preserves variation group membership (group_id/variation_name).
+    - clone_mode == "anti_duplicate" (legacy default):
+        Auto recalculates price based on destination shop formula, tunes title prefix/suffix,
+        and picks alternative angle/collage image.
     """
     clean_sku = sku.strip()
-    source_items = get_all_listed(shop_id=from_shop_id, refresh_stock=False)
+    source_items = source_items_cache if isinstance(source_items_cache, dict) else get_all_listed(shop_id=from_shop_id, refresh_stock=False)
     src = source_items.get(clean_sku)
+    is_exact = (clone_mode == "exact_template_only")
     
     from app.ktw_service import get_product_detail, clean_brand_name, extract_product_images
     detail = None
@@ -456,25 +472,31 @@ def clone_product_to_shop(
     except Exception as e:
         print("KTW detail lookup for clone:", e)
 
-    brand = src.get("brand") if src else (clean_brand_name(detail.get("manufacturer"), clean_sku) if detail else "OTHER")
-    raw_name = src.get("name") if src else (detail.get("name") if detail else clean_sku)
+    brand = (src.get("brand") if src else None) or (clean_brand_name(detail.get("manufacturer"), clean_sku) if detail else "OTHER")
+    raw_name = (src.get("ktw_name") or src.get("name")) if src else (detail.get("name") if detail else clean_sku)
     det_price = detail.get("price") if (detail and isinstance(detail.get("price"), dict)) else {}
-    det_stock = detail.get("stock") if (detail and isinstance(detail.get("stock"), dict)) else {}
-    cost = src.get("cost_price", 0.0) if src else float(det_price.get("value") or 0.0)
-    stock = src.get("stock", 0) if src else int(det_stock.get("stockLevel") or 0)
+    cost = float((src.get("cost_price") if src else None) or det_price.get("value") or 0.0)
 
     # 1. Determine Price for Destination Shop
     if custom_price and float(custom_price) > 0:
         target_price = float(custom_price)
-    elif price_mode == "match_source" and src and src.get("price"):
+    elif price_mode == "match_source" and src and float(src.get("price") or 0) > 0:
         target_price = float(src["price"])
     else:
-        # Calculate using to_shop_id formula (e.g. Shop 2 with 8% profit margin)
         target_price = calculate_shop_price(cost, to_shop_id)
 
-    # 2. Smart Title Generation (Prevents Shopee Duplicate Listing Penalty)
+    # 2. Title Generation (Exact Mirror vs Anti-Duplicate)
     if custom_name and custom_name.strip():
         final_name = custom_name.strip()
+    elif is_exact:
+        from app.title_service import get_custom_shopee_title
+        src_custom = get_custom_shopee_title(clean_sku, shop_id=from_shop_id)
+        final_name = (
+            (src_custom or "").strip()
+            or ((src.get("shopee_title") or "").strip() if src else "")
+            or ((src.get("recommended_seo_title") or "").strip() if src else "")
+            or raw_name
+        )
     else:
         from app.seo_service import extract_warranty_from_detail
         final_name = generate_shop_title(
@@ -486,42 +508,58 @@ def clone_product_to_shop(
             description=(detail.get("description") or detail.get("summary") or "") if detail else "",
         )
 
-    # 3. Select Alternate Cover Image
+    # 3. Cover Base Image Selection
+    def _is_shop_edited_img(u: str) -> bool:
+        s = str(u or "").lower()
+        return ("/static/covers/" in s) or ("iili.io/" in s) or ("uguu.se/" in s)
+
     final_img = custom_image
+    ktw_imgs = extract_product_images(detail) if detail else []
     if not final_img:
-        # Check custom collages or comparison cards in product_collages.json
-        try:
-            collages_file = os.path.join(DATA_DIR, "product_collages.json")
-            if os.path.exists(collages_file):
-                with open(collages_file, "r", encoding="utf-8") as f:
-                    cdata = json.load(f)
-                    c_list = cdata.get(clean_sku, [])
-                    if c_list and len(c_list) > 0:
-                        final_img = c_list[0].get("cdn_url") or c_list[0].get("url")
-        except Exception as e:
-            print("Error loading custom collages:", e)
+        if is_exact:
+            # Exact mirror: ALWAYS use the clean primary raw KTW angle #1 (or non-edited source image)
+            # so destination shop renders its own shop template (e.g. BigPower Tools navy) cleanly!
+            src_img = (src.get("image_url") or "") if src else ""
+            if ktw_imgs:
+                final_img = ktw_imgs[0]
+            elif src_img and not _is_shop_edited_img(src_img):
+                final_img = src_img
+            else:
+                final_img = src_img
+        else:
+            # Anti-duplicate: check custom collages first, then pick 2nd KTW angle
+            try:
+                collages_file = os.path.join(DATA_DIR, "product_collages.json")
+                if os.path.exists(collages_file):
+                    with open(collages_file, "r", encoding="utf-8") as f:
+                        cdata = json.load(f)
+                        c_list = cdata.get(clean_sku, [])
+                        if c_list and len(c_list) > 0:
+                            first_c = c_list[0]
+                            final_img = (first_c.get("cdn_url") or first_c.get("url")) if isinstance(first_c, dict) else str(first_c)
+            except Exception as e:
+                print("Error loading custom collages:", e)
+            if not final_img and ktw_imgs:
+                final_img = ktw_imgs[1] if len(ktw_imgs) > 1 else ktw_imgs[0]
+            if not final_img and src:
+                final_img = src.get("image_url", "")
 
-    if not final_img and detail:
-        imgs = extract_product_images(detail)
-        if len(imgs) > 1:
-            # Pick 2nd image angle so cover image is different from Shop 1!
-            final_img = imgs[1]
-        elif len(imgs) > 0:
-            final_img = imgs[0]
-            
-    if not final_img and src:
-        final_img = src.get("image_url", "")
+    eff_group_id = preserve_group_id if preserve_group_id is not None else ((src.get("group_id") or "") if (is_exact and src) else "")
+    eff_group_parent_title = preserve_group_parent_title if preserve_group_parent_title is not None else ((src.get("group_parent_title") or "") if (is_exact and src) else "")
 
-    # Save to destination shop
+    # Save strictly to destination shop (NEVER touches from_shop_id!)
     return save_listed_product(
         sku=clean_sku,
-        shopee_url="", # New shop doesn't have live URL yet
+        shopee_url="",  # Destination shop doesn't have live Shopee URL until uploaded
         name=final_name,
         brand=brand,
         price=target_price,
-        image_url=final_img,
+        image_url=final_img or "",
         variation_name=src.get("variation_name", "") if src else "",
-        shop_id=to_shop_id
+        cost_price=cost if cost > 0 else None,
+        shop_id=to_shop_id,
+        group_id=eff_group_id,
+        group_parent_title=eff_group_parent_title,
     )
 
 def get_dashboard_summary(shop_id: str = "shop_1") -> dict:

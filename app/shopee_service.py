@@ -169,7 +169,7 @@ def prioritize_variation_lines(desc_text: str, budget: int = 550) -> str:
 _SAVED_COVERS_LOCK = threading.Lock()
 
 def _persist_saved_cover_cdn_url(sku: str, fname: str, cdn_url: str):
-    """Thread-safe write-back of permanent Cloudflare iili.io URL into saved_covers.json (Neon)."""
+    """Thread-safe write-back of permanent Cloudflare iili.io URL into saved_covers.json (Neon, all shop keys)."""
     if not cdn_url or 'iili.io' not in str(cdn_url) or str(cdn_url).startswith('https://iili.io/njU'):
         return
     with _SAVED_COVERS_LOCK:
@@ -180,12 +180,14 @@ def _persist_saved_cover_cdn_url(sku: str, fname: str, cdn_url: str):
                 if not isinstance(sc_db, dict):
                     return
                 changed = False
-                for entry in sc_db.get(sku, []):
-                    if isinstance(entry, dict) and fname in str(entry.get("url", "")):
-                        if entry.get("cdn_url") != cdn_url:
-                            entry["cdn_url"] = cdn_url
-                            changed = True
-                        break
+                candidate_keys = [k for k in sc_db.keys() if k == sku or str(k).endswith(f"::{sku}")]
+                for ck in candidate_keys:
+                    for entry in sc_db.get(ck, []):
+                        if isinstance(entry, dict) and fname in str(entry.get("url", "")):
+                            if entry.get("cdn_url") != cdn_url:
+                                entry["cdn_url"] = cdn_url
+                                changed = True
+                            break
                 if changed:
                     save_json_store("saved_covers.json", sc_db)
         except Exception as e:
@@ -229,21 +231,31 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
                 except Exception as e_c:
                     print(f"Collage lookup warning ({sku}/{fname}):", e_c)
             else:
-                # 2. Check saved_covers.json for existing permanent cdn_url + regeneration metadata
+                # 2. Check saved_covers.json for existing permanent cdn_url + regeneration metadata (shop-aware!)
                 try:
                     from app.storage_service import load_json_store
                     sc_db = load_json_store("saved_covers.json", default=dict)
-                    sku_entries = sc_db.get(sku, []) if isinstance(sc_db, dict) else []
-                    for entry in sku_entries:
-                        if isinstance(entry, dict) and fname in str(entry.get("url", "")):
-                            matched_entry = entry
-                            c_u = str(entry.get("cdn_url") or "")
-                            if _is_valid_external_shopee_url(c_u):
-                                return (img_idx, c_u)
+                    is_bp = bool(
+                        "bigpower" in str(fname).lower()
+                        or "bigpower" in str(shop_name or "").lower()
+                        or "big power" in str(shop_name or "").lower()
+                    )
+                    pref_key = f"shop_2::{sku}" if is_bp else sku
+                    candidate_keys = [pref_key] + [k for k in (sc_db.keys() if isinstance(sc_db, dict) else []) if k != pref_key and (k == sku or str(k).endswith(f"::{sku}"))]
+                    for ck in candidate_keys:
+                        for entry in (sc_db.get(ck, []) if isinstance(sc_db, dict) else []):
+                            if isinstance(entry, dict) and fname in str(entry.get("url", "")):
+                                matched_entry = entry
+                                c_u = str(entry.get("cdn_url") or "")
+                                if _is_valid_external_shopee_url(c_u):
+                                    return (img_idx, c_u)
+                                break
+                        if matched_entry:
                             break
-                    # Only fall back to sku_entries[0] for genuine cover files — NEVER for gallery angle files!
-                    if not matched_entry and is_cover_file and sku_entries and isinstance(sku_entries[0], dict):
-                        matched_entry = sku_entries[0]
+                    # Only fall back to shop-matching sku_entries[0] for genuine cover files — NEVER cross-shop!
+                    shop_entries = (sc_db.get(pref_key, []) if isinstance(sc_db, dict) else []) or []
+                    if not matched_entry and is_cover_file and shop_entries and isinstance(shop_entries[0], dict):
+                        matched_entry = shop_entries[0]
                 except Exception as e_sc:
                     print(f"Saved cover lookup warning ({sku}/{fname}):", e_sc)
 

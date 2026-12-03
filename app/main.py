@@ -108,6 +108,31 @@ def _deduplicate_sku_covers(entries: list) -> list:
         result.append(item)
     return result
 
+def _saved_cover_key(sku: str, shop_id: Optional[str] = "shop_1") -> str:
+    clean_sku = (sku or "").strip()
+    sid = (shop_id or "shop_1").strip() or "shop_1"
+    # Backward compatible: shop_1 stays at bare SKU key so 100% of existing Neon covers remain untouched!
+    if sid == "shop_1":
+        return clean_sku
+    return f"{sid}::{clean_sku}"
+
+def _infer_shop_id_from_name(shop_name: Optional[str], explicit_shop_id: Optional[str] = None) -> str:
+    if explicit_shop_id and str(explicit_shop_id).strip():
+        return str(explicit_shop_id).strip()
+    sn = (shop_name or "").strip().lower()
+    if "bigpower" in sn or "big power" in sn or "shop_2" in sn or "shop2" in sn:
+        return "shop_2"
+    return "shop_1"
+
+def _filter_saved_covers_for_shop(db: dict, shop_id: Optional[str] = "shop_1") -> dict:
+    sid = (shop_id or "shop_1").strip() or "shop_1"
+    if not isinstance(db, dict):
+        return {}
+    if sid == "shop_1":
+        return {k: v for k, v in db.items() if "::" not in str(k)}
+    prefix = f"{sid}::"
+    return {str(k)[len(prefix):]: v for k, v in db.items() if str(k).startswith(prefix)}
+
 def _load_saved_covers_db(raise_on_corrupt: bool = False) -> dict:
     raw_db = load_json_store("saved_covers.json", default=dict, raise_on_corrupt=raise_on_corrupt)
     if isinstance(raw_db, dict):
@@ -235,7 +260,11 @@ def serve_cover_image(filename: str):
 
         if not matched_entry:
             possible_sku = _extract_sku_from_cover_filename(safe_fn)
-            if possible_sku in db and db[possible_sku]:
+            inferred_sid = "shop_2" if "bigpower" in safe_fn.lower() else "shop_1"
+            pref_key = _saved_cover_key(possible_sku, inferred_sid)
+            if pref_key in db and db[pref_key]:
+                matched_entry = db[pref_key][0]
+            elif possible_sku in db and db[possible_sku] and inferred_sid == "shop_1":
                 matched_entry = db[possible_sku][0]
             elif "_" in safe_fn:
                 cust_all = load_json_store("cover_customizations.json", default=dict)
@@ -511,28 +540,168 @@ class CloneProductRequest(BaseModel):
     from_shop_id: Optional[str] = "shop_1"
     to_shop_id: Optional[str] = "shop_2"
     price_mode: Optional[str] = "auto"
+    clone_mode: Optional[str] = "anti_duplicate"  # "exact_template_only" | "anti_duplicate"
+    add_to_cart: Optional[bool] = False
     custom_price: Optional[float] = None
     custom_name: Optional[str] = None
     custom_image: Optional[str] = None
 
 @app.post("/api/shops/clone")
 def api_clone_products(req: CloneProductRequest, request: Request, authorization: Optional[str] = Header(None)):
+    import hashlib
+    from app.ktw_service import prefetch_product_details
+    from app.seo_service import auto_clean_option_name
     require_auth(request, authorization)
     if not req.skus:
         raise HTTPException(status_code=400, detail="กรุณาระบุอย่างน้อย 1 SKU เพื่อ Clone")
+    from_sid = (req.from_shop_id or "shop_1").strip() or "shop_1"
+    to_sid = (req.to_shop_id or "shop_2").strip() or "shop_2"
+    if from_sid == to_sid:
+        raise HTTPException(status_code=400, detail="ร้านต้นทางและร้านปลายทางต้องเป็นคนละร้านกัน")
+
+    eff_clone_mode = (req.clone_mode or "anti_duplicate").strip()
+    eff_price_mode = req.price_mode or ("match_source" if eff_clone_mode == "exact_template_only" else "auto")
+    clean_skus = list(dict.fromkeys(str(s).strip() for s in req.skus if str(s).strip()))
+    source_items = get_all_listed(shop_id=from_sid, refresh_stock=False)
+
+    # Prefetch KTW details once for fast bulk cloning
+    try:
+        prefetch_product_details(clean_skus)
+    except Exception as e_pf:
+        print("[clone] prefetch warning:", e_pf)
+
+    # Detect sibling variation groups from source shop (by shared shopee_url or group_id)
+    url_members = {}
+    gid_members = {}
+    for s in clean_skus:
+        src = source_items.get(s) or {}
+        u_norm = str(src.get("shopee_url") or "").strip().lower().rstrip("/")
+        g_existing = str(src.get("group_id") or "").strip()
+        if g_existing:
+            gid_members.setdefault(g_existing, []).append(s)
+        elif u_norm and u_norm not in ("https://shopee.co.th", "http://shopee.co.th"):
+            url_members.setdefault(u_norm, []).append(s)
+
+    sku_group_id_map = {}
+    sku_group_parent_title_map = {}
+    if eff_clone_mode == "exact_template_only":
+        for g_existing, members in gid_members.items():
+            if len(members) > 1:
+                first_src = source_items.get(members[0]) or {}
+                p_title = (first_src.get("group_parent_title") or first_src.get("shopee_title") or "").strip()
+                for m_sku in members:
+                    sku_group_id_map[m_sku] = g_existing
+                    if p_title:
+                        sku_group_parent_title_map[m_sku] = p_title
+        for u_norm, members in url_members.items():
+            if len(members) > 1:
+                gen_gid = f"clone_grp_{hashlib.md5(u_norm.encode('utf-8')).hexdigest()[:8]}"
+                first_src = source_items.get(members[0]) or {}
+                p_title = (first_src.get("group_parent_title") or first_src.get("shopee_title") or "").strip()
+                for m_sku in members:
+                    sku_group_id_map[m_sku] = gen_gid
+                    if p_title:
+                        sku_group_parent_title_map[m_sku] = p_title
+
     cloned_items = []
-    for sku in req.skus:
+    for sku in clean_skus:
         item = clone_product_to_shop(
             sku=sku,
-            from_shop_id=req.from_shop_id or "shop_1",
-            to_shop_id=req.to_shop_id or "shop_2",
-            price_mode=req.price_mode or "auto",
+            from_shop_id=from_sid,
+            to_shop_id=to_sid,
+            price_mode=eff_price_mode,
             custom_price=req.custom_price,
             custom_name=req.custom_name,
-            custom_image=req.custom_image
+            custom_image=req.custom_image,
+            clone_mode=eff_clone_mode,
+            source_items_cache=source_items,
+            preserve_group_id=sku_group_id_map.get(sku),
+            preserve_group_parent_title=sku_group_parent_title_map.get(sku),
         )
         cloned_items.append(item)
-    return {"success": True, "cloned_count": len(cloned_items), "items": cloned_items}
+
+    cart_added = 0
+    if req.add_to_cart and cloned_items:
+        # Load user's saved image order & cover customizations (shared by SKU) so BigPower Tools gets exact same order/specs!
+        orders_db = load_json_store("image_orders.json", default=dict) or {}
+        cust_db = load_json_store("cover_customizations.json", default=dict) or {}
+        with get_store_lock("cart.json"):
+            cdata = load_json_store("cart.json", default=dict, raise_on_corrupt=True)
+            if not isinstance(cdata, dict):
+                cdata = {}
+            dest_cart = list(cdata.get(to_sid, []) if isinstance(cdata.get(to_sid), list) else [])
+            dest_idx = {str(it.get("sku") or "").strip(): idx for idx, it in enumerate(dest_cart) if isinstance(it, dict)}
+
+            for c_item in cloned_items:
+                c_sku = c_item.get("sku")
+                if not c_sku:
+                    continue
+                det = get_product_detail(c_sku) or {}
+                raw_ktw_imgs = extract_product_images(det)
+                # Respect custom_image_order if saved, filtering out shop-1 edited covers
+                saved_ord = orders_db.get(c_sku) if isinstance(orders_db, dict) else None
+                if isinstance(saved_ord, list) and saved_ord:
+                    clean_ord = [
+                        u for u in saved_ord
+                        if u and "/static/covers/" not in str(u) and "iili.io/" not in str(u) and "uguu.se/" not in str(u)
+                    ]
+                    if clean_ord:
+                        for ri in raw_ktw_imgs:
+                            if ri not in clean_ord:
+                                clean_ord.append(ri)
+                        raw_ktw_imgs = clean_ord
+                if not raw_ktw_imgs and c_item.get("image_url"):
+                    raw_ktw_imgs = [c_item["image_url"]]
+
+                cust_sku = cust_db.get(c_sku) if isinstance(cust_db, dict) and isinstance(cust_db.get(c_sku), dict) else {}
+                excluded_idx = list(cust_sku.get("excluded_indices") or []) if isinstance(cust_sku.get("excluded_indices"), list) else []
+                unframed_imgs = list(cust_sku.get("unframed_images") or []) if isinstance(cust_sku.get("unframed_images"), list) else []
+                sel_imgs = [u for i, u in enumerate(raw_ktw_imgs) if i not in excluded_idx][:9] or raw_ktw_imgs[:9]
+                primary_img = sel_imgs[0] if sel_imgs else (c_item.get("image_url") or "")
+
+                cart_entry = {
+                    "sku": c_sku,
+                    "name": c_item.get("ktw_name") or c_item.get("name") or c_sku,
+                    "ktw_name": c_item.get("ktw_name") or c_item.get("name") or c_sku,
+                    "shopee_title": c_item.get("shopee_title") or c_item.get("recommended_seo_title") or c_sku,
+                    "recommended_seo_title": c_item.get("recommended_seo_title") or "",
+                    "has_custom_seo_title": bool(c_item.get("has_custom_seo_title")),
+                    "price": float(c_item.get("price") or 0),
+                    "cost_price": float(c_item.get("cost_price") or 0),
+                    "brand": c_item.get("brand") or "",
+                    "stock": int(c_item.get("stock") or 0),
+                    "image": primary_img,
+                    "selected_image": primary_img,
+                    "cdn_url": None,
+                    "all_images": raw_ktw_imgs,
+                    "selected_images": sel_imgs,
+                    "excluded_indices": excluded_idx,
+                    "unframed_images": unframed_imgs,
+                    "use_template": True,
+                    "template_type": "auto_spec",
+                    "variation_name": c_item.get("variation_name") or auto_clean_option_name(c_item.get("ktw_name") or c_item.get("name") or "", c_sku, c_item.get("brand") or ""),
+                    "shopee_url": "",
+                    "group_id": c_item.get("group_id") or "",
+                    "group_parent_title": c_item.get("group_parent_title") or "",
+                }
+                if cust_sku.get("custom_model"): cart_entry["custom_model"] = cust_sku["custom_model"]
+                if cust_sku.get("custom_category"): cart_entry["custom_category"] = cust_sku["custom_category"]
+                if cust_sku.get("custom_hero_pills"): cart_entry["custom_hero_pills"] = cust_sku["custom_hero_pills"]
+                if cust_sku.get("custom_spec_cards"): cart_entry["custom_spec_cards"] = cust_sku["custom_spec_cards"]
+                if cust_sku.get("custom_trust_s1"): cart_entry["custom_trust_s1"] = cust_sku["custom_trust_s1"]
+                if cust_sku.get("custom_trust_s2"): cart_entry["custom_trust_s2"] = cust_sku["custom_trust_s2"]
+
+                if c_sku in dest_idx:
+                    dest_cart[dest_idx[c_sku]] = cart_entry
+                else:
+                    dest_idx[c_sku] = len(dest_cart)
+                    dest_cart.append(cart_entry)
+                cart_added += 1
+
+            cdata[to_sid] = dest_cart
+            save_json_store("cart.json", cdata)
+
+    return {"success": True, "cloned_count": len(cloned_items), "cart_added": cart_added, "items": cloned_items}
 
 class SaveCartRequest(BaseModel):
     shop_id: Optional[str] = "shop_1"
@@ -664,7 +833,7 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
             s_k = (it.get("sku") or "").strip()
             sel_k = str(it.get("selected_image") or "").split("?")[0]
             if s_k and not it.get("cdn_url") and "/static/covers/" in sel_k:
-                for sc_e in (sc_for_cart.get(s_k) or []):
+                for sc_e in (sc_for_cart.get(_saved_cover_key(s_k, sid)) or []):
                     if isinstance(sc_e, dict) and str(sc_e.get("url") or "").split("?")[0] == sel_k and sc_e.get("cdn_url"):
                         it["cdn_url"] = sc_e["cdn_url"]
                         cost_changed = True
@@ -697,7 +866,7 @@ def api_save_cart(req: SaveCartRequest, user: dict = Depends(require_auth)):
             sku_i = (it.get("sku") or "").strip()
             sel_i = str(it.get("selected_image") or "").split("?")[0]
             if sku_i and not it.get("cdn_url") and "/static/covers/" in sel_i:
-                for sc_e in (sc_db.get(sku_i) or []):
+                for sc_e in (sc_db.get(_saved_cover_key(sku_i, sid)) or []):
                     if isinstance(sc_e, dict) and str(sc_e.get("url") or "").split("?")[0] == sel_i and sc_e.get("cdn_url"):
                         it["cdn_url"] = sc_e["cdn_url"]
                         break
@@ -768,14 +937,15 @@ def api_clear_cart_edited_covers(req: ClearCartCoversRequest, user: dict = Depen
         if not target_skus:
             return {"success": True, "cleared_skus": [], "cleared_covers": 0, "reset_map": {}}
 
-        # 1. Remove edited covers ONLY for cart SKUs from saved_covers.json (+ delete local disk files + purge CDN cache!)
+        # 1. Remove edited covers ONLY for cart SKUs of THIS shop (sid) — NEVER touches the other shop's covers!
         db = _load_saved_covers_db(raise_on_corrupt=True)
         cleared_covers = 0
         cleared_skus = []
         fnames_to_invalidate = []
         urls_to_invalidate = []
         for sku in target_skus:
-            entries = db.get(sku)
+            sc_key = _saved_cover_key(sku, sid)
+            entries = db.get(sc_key)
             if entries:
                 cleared_covers += len(entries)
                 for entry in entries:
@@ -793,7 +963,7 @@ def api_clear_cart_edited_covers(req: ClearCartCoversRequest, user: dict = Depen
                                     os.remove(fpath)
                                 except OSError as e_rm:
                                     print(f"Warning removing cover {fname}: {e_rm}")
-                del db[sku]
+                del db[sc_key]
                 cleared_skus.append(sku)
         if cleared_skus:
             _save_saved_covers_db(db)
@@ -1197,6 +1367,7 @@ class PreviewRequest(BaseModel):
     brand: Optional[str] = None
     badge_text: Optional[str] = None
     custom_footer: Optional[str] = None
+    shop_id: Optional[str] = None
     shop_name: Optional[str] = "MEGATOOL"
     template_type: Optional[str] = "standard"
     custom_model: Optional[str] = None
@@ -1342,29 +1513,32 @@ class SaveCoverRequest(BaseModel):
     cdn_url: Optional[str] = None
     image_url: Optional[str] = None
     specs: Optional[Dict[str, Any]] = None
+    shop_id: Optional[str] = "shop_1"
 
 @app.get("/api/saved-covers")
-def api_get_all_saved_covers(user: dict = Depends(require_auth)):
+def api_get_all_saved_covers(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
     db = _load_saved_covers_db()
-    return {"success": True, "saved_covers": db}
+    return {"success": True, "saved_covers": _filter_saved_covers_for_shop(db, shop_id=shop_id or "shop_1")}
 
 @app.get("/api/saved-covers/{sku}")
-def api_get_saved_covers(sku: str, user: dict = Depends(require_auth)):
+def api_get_saved_covers(sku: str, shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
     db = _load_saved_covers_db()
-    items = db.get(sku, [])
+    sc_key = _saved_cover_key(sku, shop_id or "shop_1")
+    items = db.get(sc_key, [])
     return {"success": True, "sku": sku, "covers": items}
 
 @app.post("/api/saved-covers")
 def api_save_cover_entry(req: SaveCoverRequest, user: dict = Depends(require_auth)):
     if not req.sku or not req.url:
         raise HTTPException(status_code=400, detail="Missing sku or url")
+    sc_key = _saved_cover_key(req.sku, req.shop_id or "shop_1")
     with get_store_lock("saved_covers.json"):
         db = _load_saved_covers_db(raise_on_corrupt=True)
-        if req.sku not in db:
-            db[req.sku] = []
+        if sc_key not in db:
+            db[sc_key] = []
         clean_url = req.url.split("?")[0]
         exists = False
-        for existing in db[req.sku]:
+        for existing in db[sc_key]:
             existing_url = (existing.get("url") if isinstance(existing, dict) else str(existing)).split("?")[0]
             existing_cdn = (existing.get("cdn_url") if isinstance(existing, dict) else "") or ""
             if existing_url == clean_url or (existing_cdn and existing_cdn.split("?")[0] == clean_url):
@@ -1376,20 +1550,22 @@ def api_save_cover_entry(req: SaveCoverRequest, user: dict = Depends(require_aut
                 break
         if not exists:
             from datetime import datetime
-            db[req.sku].insert(0, {
+            db[sc_key].insert(0, {
                 "url": req.url,
                 "cdn_url": req.cdn_url if (req.cdn_url and "onrender.com" not in req.cdn_url) else None,
                 "image_url": req.image_url,
                 "specs": req.specs or {},
+                "shop_id": req.shop_id or "shop_1",
                 "created_at": datetime.now().isoformat()
             })
-            db[req.sku] = db[req.sku][:15]
+            db[sc_key] = db[sc_key][:15]
         _save_saved_covers_db(db)
-    return {"success": True, "covers": db[req.sku]}
+    return {"success": True, "covers": db[sc_key]}
 
 class DeleteCoverRequest(BaseModel):
     sku: str
     url: str
+    shop_id: Optional[str] = "shop_1"
 
 @app.delete("/api/saved-covers")
 def api_delete_saved_cover(req: DeleteCoverRequest, user: dict = Depends(require_auth)):
@@ -1402,14 +1578,15 @@ def api_delete_saved_cover(req: DeleteCoverRequest, user: dict = Depends(require
         safe_local_fpath = _safe_cover_path(raw_local_part)
         if not safe_local_fpath:
             raise HTTPException(status_code=400, detail="Invalid cover path")
+    sc_key = _saved_cover_key(req.sku, req.shop_id or "shop_1")
     clean_target = req.url.split("?")[0]
     fnames_to_invalidate = []
     urls_to_invalidate = [clean_target]
     with get_store_lock("saved_covers.json"):
         db = _load_saved_covers_db(raise_on_corrupt=True)
-        if req.sku in db:
+        if sc_key in db:
             kept = []
-            for it in db[req.sku]:
+            for it in db[sc_key]:
                 it_u = (it.get("url") if isinstance(it, dict) else str(it)).split("?")[0]
                 it_cdn = (it.get("cdn_url") if isinstance(it, dict) else "") or ""
                 if it_u == clean_target or (it_cdn and it_cdn.split("?")[0] == clean_target):
@@ -1421,7 +1598,7 @@ def api_delete_saved_cover(req: DeleteCoverRequest, user: dict = Depends(require
                             fnames_to_invalidate.append(fn)
                 else:
                     kept.append(it)
-            db[req.sku] = kept
+            db[sc_key] = kept
             _save_saved_covers_db(db)
 
     if safe_local_fpath:
@@ -1501,14 +1678,16 @@ def api_preview_cover(req: PreviewRequest, user: dict = Depends(require_auth)):
 
             try:
                 from datetime import datetime
+                eff_preview_sid = _infer_shop_id_from_name(req.shop_name, req.shop_id)
+                sc_preview_key = _saved_cover_key(req.sku, eff_preview_sid)
                 with get_store_lock("saved_covers.json"):
                     db = _load_saved_covers_db(raise_on_corrupt=True)
-                    if req.sku not in db:
-                        db[req.sku] = []
+                    if sc_preview_key not in db:
+                        db[sc_preview_key] = []
                     clean_url = f"/static/covers/{output_filename}"
                     existing_entry = next(
                         (
-                            c for c in db[req.sku]
+                            c for c in db[sc_preview_key]
                             if isinstance(c, dict) and c.get("url", "").split("?")[0] == clean_url
                         ),
                         None
@@ -1520,6 +1699,7 @@ def api_preview_cover(req: PreviewRequest, user: dict = Depends(require_auth)):
                         existing_entry["brand"] = brand
                         existing_entry["badge_text"] = req.badge_text
                         existing_entry["shop_name"] = req.shop_name or "MEGATOOL"
+                        existing_entry["shop_id"] = eff_preview_sid
                         existing_entry["template_type"] = tmpl_type
                         existing_entry["specs"] = {
                             "custom_category": req.custom_category,
@@ -1539,6 +1719,7 @@ def api_preview_cover(req: PreviewRequest, user: dict = Depends(require_auth)):
                             "brand": brand,
                             "badge_text": req.badge_text,
                             "shop_name": req.shop_name or "MEGATOOL",
+                            "shop_id": eff_preview_sid,
                             "template_type": tmpl_type,
                             "specs": {
                                 "custom_category": req.custom_category,
@@ -1550,8 +1731,8 @@ def api_preview_cover(req: PreviewRequest, user: dict = Depends(require_auth)):
                             },
                             "created_at": datetime.now().isoformat()
                         }
-                        db[req.sku].insert(0, new_cover_entry)
-                        db[req.sku] = db[req.sku][:15]
+                        db[sc_preview_key].insert(0, new_cover_entry)
+                        db[sc_preview_key] = db[sc_preview_key][:15]
                     _save_saved_covers_db(db)
 
                 # Merge into cover_customizations.json (NEVER wipe unframed_images, excluded_indices, custom_image_order!)
@@ -1944,7 +2125,7 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
 
     items_list = cart_data.get(sid, [])
     if not items_list:
-        return {"success": True, "processed": 0, "items": [], "saved_covers": _load_saved_covers_db()}
+        return {"success": True, "processed": 0, "items": [], "saved_covers": _filter_saved_covers_for_shop(_load_saved_covers_db(), sid)}
 
     cust_db = load_json_store("cover_customizations.json", default=dict)
     if not isinstance(cust_db, dict):
@@ -2030,6 +2211,7 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
                 "brand": brand,
                 "badge_text": badge,
                 "shop_name": s_name,
+                "shop_id": sid,
                 "template_type": "auto_spec",
                 "specs": {
                     "custom_category": c_cat,
@@ -2041,14 +2223,15 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
                 },
                 "created_at": datetime.now().isoformat()
             }
-            if sku not in saved_db:
-                saved_db[sku] = []
-            saved_db[sku] = [
-                c for c in saved_db[sku]
+            sc_batch_key = _saved_cover_key(sku, sid)
+            if sc_batch_key not in saved_db:
+                saved_db[sc_batch_key] = []
+            saved_db[sc_batch_key] = [
+                c for c in saved_db[sc_batch_key]
                 if not (isinstance(c, dict) and c.get("url", "").split("?")[0] == clean_url)
             ]
-            saved_db[sku].insert(0, entry)
-            saved_db[sku] = saved_db[sku][:15]
+            saved_db[sc_batch_key].insert(0, entry)
+            saved_db[sc_batch_key] = saved_db[sc_batch_key][:15]
             bg_upload_jobs.append((out_path, sku, clean_url))
 
             item["selected_image"] = clean_url
@@ -2089,7 +2272,7 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
         "success": True,
         "processed": processed_count,
         "items": items_list,
-        "saved_covers": saved_db
+        "saved_covers": _filter_saved_covers_for_shop(saved_db, sid)
     }
 
 
@@ -2119,8 +2302,9 @@ def _batch_cdn_worker_loop():
                     flush_cdn_cache_to_db()
                     with get_store_lock("saved_covers.json"):
                         cur_db = _load_saved_covers_db(raise_on_corrupt=True)
-                        if target_sku in cur_db:
-                            for it in cur_db[target_sku]:
+                        sc_bg_key = _saved_cover_key(target_sku, target_sid or "shop_1")
+                        if sc_bg_key in cur_db:
+                            for it in cur_db[sc_bg_key]:
                                 if isinstance(it, dict) and it.get("url", "").split("?")[0] == target_clean_url:
                                     it["cdn_url"] = cdn_res
                                     break

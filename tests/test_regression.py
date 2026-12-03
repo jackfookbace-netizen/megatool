@@ -902,3 +902,191 @@ def test_fetch_image_safe_blocks_ssrf_and_arbitrary_local_paths():
         image_service.fetch_image_safe("app/data/listed_products.json")
     with pytest.raises(ValueError):
         image_service.fetch_image_safe("file:///etc/passwd")
+
+
+# ===========================================================================
+# 6. EXACT-MIRROR MULTI-SHOP CLONE & PER-SHOP SAVED COVERS ISOLATION
+# ===========================================================================
+
+def test_exact_template_clone_preserves_price_title_groups_and_isolates_source_shop(client, auth_headers):
+    fake_details = {
+        "DC-DSM21-100": {
+            "code": "DC-DSM21-100",
+            "name": "DSM21-100 เครื่องเจียร 4 นิ้ว 720W",
+            "manufacturer": "DONG CHENG",
+            "price": {"value": 800},
+            "stock": {"stockLevel": 50},
+        },
+        "P171-TIGER": {
+            "code": "P171-TIGER",
+            "name": "POLO TIGER เครื่องฉีดน้ำ 120 บาร์",
+            "manufacturer": "POLO",
+            "price": {"value": 2500},
+            "stock": {"stockLevel": 12},
+        },
+        "P171-SUPER": {
+            "code": "P171-SUPER",
+            "name": "POLO SUPER เครื่องฉีดน้ำ 150 บาร์",
+            "manufacturer": "POLO",
+            "price": {"value": 3600},
+            "stock": {"stockLevel": 8},
+        },
+    }
+    fake_imgs = {
+        "DC-DSM21-100": ["https://shop.ktw.co.th/dc_1.jpg", "https://shop.ktw.co.th/dc_2.jpg"],
+        "P171-TIGER": ["https://shop.ktw.co.th/tiger_1.jpg", "https://shop.ktw.co.th/tiger_2.jpg"],
+        "P171-SUPER": ["https://shop.ktw.co.th/super_1.jpg", "https://shop.ktw.co.th/super_2.jpg"],
+    }
+
+    with patch.object(ktw_service, "get_product_detail", side_effect=lambda s: fake_details.get(s)), \
+         patch.object(ktw_service, "extract_product_images", side_effect=lambda d: fake_imgs.get(d.get("code"), [])), \
+         patch.object(ktw_service, "prefetch_product_details", return_value=None), \
+         patch.object(app_main, "get_product_detail", side_effect=lambda s: fake_details.get(s)), \
+         patch.object(app_main, "extract_product_images", side_effect=lambda d: fake_imgs.get(d.get("code"), [])):
+        # Seed Shop 1 (MEGATOOL) with 1 single + 2 grouped variations
+        listed_service.save_listed_product(
+            sku="DC-DSM21-100",
+            shopee_url="https://shopee.co.th/product/1/100",
+            name="DONG CHENG เครื่องเจียร 4 นิ้ว DSM21-100 ชื่อแต่งเองร้านหลัก",
+            brand="DONG CHENG",
+            price=1490,
+            cost_price=800,
+            image_url="https://shop.ktw.co.th/dc_1.jpg",
+            shop_id="shop_1",
+        )
+        listed_service.save_listed_product(
+            sku="P171-TIGER",
+            shopee_url="https://shopee.co.th/product/1/888",
+            name="POLO เครื่องฉีดน้ำแรงดันสูง รวมรุ่น TIGER / SUPER",
+            brand="POLO",
+            price=3890,
+            cost_price=2500,
+            variation_name="TIGER 120บาร์",
+            image_url="https://shop.ktw.co.th/tiger_1.jpg",
+            shop_id="shop_1",
+        )
+        listed_service.save_listed_product(
+            sku="P171-SUPER",
+            shopee_url="https://shopee.co.th/product/1/888/",
+            name="POLO เครื่องฉีดน้ำแรงดันสูง รวมรุ่น TIGER / SUPER",
+            brand="POLO",
+            price=5890,
+            cost_price=3600,
+            variation_name="SUPER 150บาร์",
+            image_url="https://shop.ktw.co.th/super_1.jpg",
+            shop_id="shop_1",
+        )
+        storage_service.save_json_store(
+            "cover_customizations.json",
+            {"DC-DSM21-100": {"custom_model": "DSM21-100", "custom_category": "เครื่องเจียรไฟฟ้า 4 นิ้ว", "custom_spec_cards": [{"icon": "⚡", "label": "กำลังไฟ", "val": "720 วัตต์"}]}},
+        )
+        storage_service.save_json_store(
+            "cart.json",
+            {"shop_1": [{"sku": "DC-DSM21-100", "price": 1490, "selected_image": "/static/covers/DC-DSM21-100_megatool_auto_spec_aaa_preview.jpg"}]},
+        )
+
+        # Snapshot Shop 1 BEFORE clone
+        shop1_listed_before = json.dumps(listed_service.get_all_listed(shop_id="shop_1", refresh_stock=False), sort_keys=True)
+        shop1_cart_before = json.dumps(storage_service.load_json_store("cart.json", {})["shop_1"], sort_keys=True)
+
+        # Clone ALL 3 items from MEGATOOL -> BigPower Tools in exact_template_only mode + add_to_cart=True
+        res = client.post(
+            "/api/shops/clone",
+            json={
+                "skus": ["DC-DSM21-100", "P171-TIGER", "P171-SUPER"],
+                "from_shop_id": "shop_1",
+                "to_shop_id": "shop_2",
+                "clone_mode": "exact_template_only",
+                "price_mode": "match_source",
+                "add_to_cart": True,
+            },
+            headers=auth_headers,
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["success"] is True
+        assert body["cloned_count"] == 3
+        assert body["cart_added"] == 3
+
+        # 1. Verify Shop 2 listed items mirror exact price, title, primary KTW photo #1, and group_id
+        s2_listed = listed_service.get_all_listed(shop_id="shop_2", refresh_stock=False)
+        assert set(s2_listed.keys()) == {"DC-DSM21-100", "P171-TIGER", "P171-SUPER"}
+        assert s2_listed["DC-DSM21-100"]["price"] == 1490.0
+        assert s2_listed["DC-DSM21-100"]["shopee_title"] == "DONG CHENG เครื่องเจียร 4 นิ้ว DSM21-100 ชื่อแต่งเองร้านหลัก"
+        assert s2_listed["DC-DSM21-100"]["image_url"] == "https://shop.ktw.co.th/dc_1.jpg"
+        assert s2_listed["DC-DSM21-100"]["group_id"] == ""
+
+        # Variation siblings share the EXACT SAME group_id in shop_2 even though shopee_url is empty!
+        assert s2_listed["P171-TIGER"]["price"] == 3890.0
+        assert s2_listed["P171-SUPER"]["price"] == 5890.0
+        assert s2_listed["P171-TIGER"]["variation_name"] == "TIGER 120บาร์"
+        assert s2_listed["P171-SUPER"]["variation_name"] == "SUPER 150บาร์"
+        assert s2_listed["P171-TIGER"]["group_id"] != ""
+        assert s2_listed["P171-TIGER"]["group_id"] == s2_listed["P171-SUPER"]["group_id"]
+
+        # 2. Verify Shop 2 cart is pre-populated cleanly for 1-Click BigPower Auto-Spec & Export
+        cart_all = storage_service.load_json_store("cart.json", {})
+        s2_cart = {it["sku"]: it for it in cart_all.get("shop_2", [])}
+        assert len(s2_cart) == 3
+        assert s2_cart["DC-DSM21-100"]["price"] == 1490.0
+        assert s2_cart["DC-DSM21-100"]["selected_image"] == "https://shop.ktw.co.th/dc_1.jpg"
+        assert s2_cart["DC-DSM21-100"]["custom_category"] == "เครื่องเจียรไฟฟ้า 4 นิ้ว"
+        assert s2_cart["P171-TIGER"]["group_id"] == s2_cart["P171-SUPER"]["group_id"]
+
+        # 3. IRON RULE: Shop 1 (MEGATOOL) data & cart MUST BE 100% UNTOUCHED!
+        shop1_listed_after = json.dumps(listed_service.get_all_listed(shop_id="shop_1", refresh_stock=False), sort_keys=True)
+        shop1_cart_after = json.dumps(cart_all["shop_1"], sort_keys=True)
+        assert shop1_listed_after == shop1_listed_before
+        assert shop1_cart_after == shop1_cart_before
+
+
+def test_saved_covers_and_clear_covers_strictly_isolated_by_shop(client, auth_headers):
+    sku = "DC-DSM21-100"
+    # Save cover for shop_1 (MEGATOOL)
+    r1 = client.post(
+        "/api/saved-covers",
+        json={"sku": sku, "url": "/static/covers/DC-DSM21-100_megatool_auto_spec_1111_preview.jpg", "cdn_url": "https://iili.io/mega1111.jpg", "shop_id": "shop_1"},
+        headers=auth_headers,
+    )
+    assert r1.status_code == 200
+
+    # Save cover for shop_2 (BigPower Tools)
+    r2 = client.post(
+        "/api/saved-covers",
+        json={"sku": sku, "url": "/static/covers/DC-DSM21-100_bigpowertool_auto_spec_2222_preview.jpg", "cdn_url": "https://iili.io/bigp2222.jpg", "shop_id": "shop_2"},
+        headers=auth_headers,
+    )
+    assert r2.status_code == 200
+
+    # Verify strict gallery isolation per shop
+    g1 = client.get(f"/api/saved-covers/{sku}?shop_id=shop_1", headers=auth_headers).json()
+    g2 = client.get(f"/api/saved-covers/{sku}?shop_id=shop_2", headers=auth_headers).json()
+    assert len(g1["covers"]) == 1 and "megatool" in g1["covers"][0]["url"]
+    assert len(g2["covers"]) == 1 and "bigpowertool" in g2["covers"][0]["url"]
+
+    all1 = client.get("/api/saved-covers?shop_id=shop_1", headers=auth_headers).json()["saved_covers"]
+    all2 = client.get("/api/saved-covers?shop_id=shop_2", headers=auth_headers).json()["saved_covers"]
+    assert sku in all1 and "megatool" in all1[sku][0]["url"]
+    assert sku in all2 and "bigpowertool" in all2[sku][0]["url"]
+
+    # Seed both carts and clear edited covers ONLY in shop_2 -> shop_1 cover MUST remain 100% intact!
+    storage_service.save_json_store(
+        "cart.json",
+        {
+            "shop_1": [{"sku": sku, "selected_image": "https://iili.io/mega1111.jpg", "cdn_url": "https://iili.io/mega1111.jpg", "all_images": ["https://shop.ktw.co.th/dc_1.jpg"]}],
+            "shop_2": [{"sku": sku, "selected_image": "https://iili.io/bigp2222.jpg", "cdn_url": "https://iili.io/bigp2222.jpg", "all_images": ["https://shop.ktw.co.th/dc_1.jpg"]}],
+        },
+    )
+    r_clr = client.post("/api/cart/clear-edited-covers", json={"shop_id": "shop_2", "skus": [sku]}, headers=auth_headers)
+    assert r_clr.status_code == 200
+    assert r_clr.json()["cleared_covers"] == 1
+
+    # Shop 2 cleared, Shop 1 completely untouched!
+    g1_after = client.get(f"/api/saved-covers/{sku}?shop_id=shop_1", headers=auth_headers).json()
+    g2_after = client.get(f"/api/saved-covers/{sku}?shop_id=shop_2", headers=auth_headers).json()
+    assert len(g1_after["covers"]) == 1 and g1_after["covers"][0]["cdn_url"] == "https://iili.io/mega1111.jpg"
+    assert len(g2_after["covers"]) == 0
+    cart_after = storage_service.load_json_store("cart.json", {})
+    assert cart_after["shop_1"][0]["cdn_url"] == "https://iili.io/mega1111.jpg"
+    assert cart_after["shop_2"][0]["selected_image"] == "https://shop.ktw.co.th/dc_1.jpg"
+
