@@ -194,9 +194,11 @@ def get_all_listed(shop_id: str = "shop_1", refresh_stock: bool = True, force_sy
                 raw_name=raw_ktw,
                 is_variation_group=False,
             )
-            # If we don't have KTW detail cached in RAM yet, preserve a richer previously-computed recommended title
-            if not det_cached and item.get("recommended_seo_title") and len(item["recommended_seo_title"]) > len(rec_seo):
-                rec_seo = item["recommended_seo_title"]
+            # If we don't have KTW detail cached in RAM yet, preserve a richer previously-computed SEO v3 recommended title
+            # (NEVER preserve legacy v1/v2 bracketed "[BRAND ...]" titles — always upgrade those to SEO v3!)
+            cached_rec = str(item.get("recommended_seo_title") or "").strip()
+            if not det_cached and cached_rec and not cached_rec.startswith("[") and len(cached_rec) > len(rec_seo):
+                rec_seo = cached_rec
             item["recommended_seo_title"] = rec_seo
             saved_entry = custom_titles_db.get(sku) or custom_titles_low.get(sku.strip().lower())
             saved_t = (saved_entry or {}).get("title") if isinstance(saved_entry, dict) else None

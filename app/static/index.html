@@ -3878,6 +3878,7 @@
                 coverActiveTab: 'edit',
                 coverKtwDetail: null,
                 itemShopeeTitle: '',
+                itemHasCustomSeoTitle: false,
                 syncingShopeeExcel: false,
                 syncingKtwLive: false,
                 listedAlertFilter: 'all',
@@ -4027,6 +4028,24 @@
                     return Boolean(s && (s.includes('/static/covers/') || s.includes('iili.io/') || s.includes('uguu.se/') || s.includes('_preview')));
                 },
 
+                _normalizeImgUrlForMatch(u) {
+                    return String(u || '').split('?')[0].trim().replace(/^http:\/\//i, 'https://').toLowerCase();
+                },
+
+                _matchImageOrderIndex(url, orderList) {
+                    if (!url || !Array.isArray(orderList) || orderList.length === 0) return -1;
+                    const exact = orderList.indexOf(url);
+                    if (exact !== -1) return exact;
+                    const normTarget = this._normalizeImgUrlForMatch(url);
+                    const normIdx = orderList.findIndex(o => this._normalizeImgUrlForMatch(o) === normTarget);
+                    if (normIdx !== -1) return normIdx;
+                    const baseTarget = normTarget.split('/').pop();
+                    if (baseTarget && baseTarget.length > 5) {
+                        return orderList.findIndex(o => this._normalizeImgUrlForMatch(o).split('/').pop() === baseTarget);
+                    }
+                    return -1;
+                },
+
                 // Permanently attach saved cover, cover specs, image order, and custom SEO title back onto a cart item when re-added!
                 _hydrateCartItemWithSavedAssets(cartItem, shopId = null) {
                     if (!cartItem || !cartItem.sku) return cartItem;
@@ -4048,8 +4067,8 @@
                             if (cleanOrd.length > 0) {
                                 cartItem.custom_image_order = [...cleanOrd];
                                 cartItem.all_images.sort((a, b) => {
-                                    const ia = cleanOrd.indexOf(a);
-                                    const ib = cleanOrd.indexOf(b);
+                                    const ia = this._matchImageOrderIndex(a, cleanOrd);
+                                    const ib = this._matchImageOrderIndex(b, cleanOrd);
                                     return (ia >= 0 ? ia : 999) - (ib >= 0 ? ib : 999);
                                 });
                             }
@@ -4068,6 +4087,15 @@
                             if (!cartItem.custom_trust_s2 && cust.custom_trust_s2) cartItem.custom_trust_s2 = cust.custom_trust_s2;
                             if ((!cartItem.unframed_images || cartItem.unframed_images.length === 0) && Array.isArray(cust.unframed_images) && cust.unframed_images.length > 0) {
                                 cartItem.unframed_images = [...cust.unframed_images];
+                            }
+                            if (Array.isArray(cust.excluded_image_urls) && cust.excluded_image_urls.length > 0) {
+                                cartItem.excluded_image_urls = [...cust.excluded_image_urls];
+                                if (Array.isArray(cartItem.all_images) && cartItem.all_images.length > 0) {
+                                    const mapped = cartItem.all_images
+                                        .map((u, i) => this._matchImageOrderIndex(u, cust.excluded_image_urls) >= 0 ? i : -1)
+                                        .filter(i => i >= 0);
+                                    if (mapped.length > 0) cartItem.excluded_indices = mapped;
+                                }
                             }
                             if ((!cartItem.excluded_indices || cartItem.excluded_indices.length === 0) && Array.isArray(cust.excluded_indices) && cust.excluded_indices.length > 0) {
                                 cartItem.excluded_indices = [...cust.excluded_indices];
@@ -6820,6 +6848,7 @@ toggleListedSort(field) {
                     const bestTitle = await this._fetchRecommendedSeoFromServer(sku, this.activePreviewItem);
                     this.activePreviewItem.recommended_seo_title = bestTitle;
                     this.itemShopeeTitle = bestTitle;
+                    this.itemHasCustomSeoTitle = false;
                     this.activePreviewItem.shopee_title = bestTitle;
                     this.activePreviewItem.has_custom_seo_title = false;
                     const cartIt = (this.selectedItems || []).find(i => i.sku === sku);
@@ -7611,6 +7640,8 @@ toggleListedSort(field) {
                     const authHdrs = this.getHeaders();
                     let serverCoversPromise = Promise.resolve();
                     let serverCustomPromise = Promise.resolve();
+                    let serverCust = null;
+                    this.itemHasCustomSeoTitle = Boolean((cartItem && cartItem.has_custom_seo_title) || p.has_custom_seo_title);
                     if (sku) {
                         serverCoversPromise = fetch(`/api/saved-covers/${encodeURIComponent(sku)}?shop_id=${encodeURIComponent(activeSid)}`, { headers: authHdrs })
                             .then(r => r.ok ? r.json() : null)
@@ -7641,6 +7672,17 @@ toggleListedSort(field) {
                                 if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                                 if (data && data.success && data.customizations) {
                                     const c = data.customizations;
+                                    serverCust = c;
+                                    try {
+                                        const allC = JSON.parse(localStorage.getItem('megatool_cover_customizations') || '{}');
+                                        allC[sku] = { ...(allC[sku] || {}), ...c };
+                                        localStorage.setItem('megatool_cover_customizations', JSON.stringify(allC));
+                                        if (Array.isArray(c.custom_image_order) && c.custom_image_order.length > 0) {
+                                            const allO = JSON.parse(localStorage.getItem('megatool_image_orders') || '{}');
+                                            allO[sku] = [...c.custom_image_order];
+                                            localStorage.setItem('megatool_image_orders', JSON.stringify(allO));
+                                        }
+                                    } catch (e) {}
                                     if (c.custom_category) this.customCoverCategory = c.custom_category;
                                     if (c.custom_model) this.customCoverModel = String(c.custom_model).replace(/^รุ่น\s*/, '');
                                     if (c.custom_hero_pills && c.custom_hero_pills.length > 0) {
@@ -7652,11 +7694,10 @@ toggleListedSort(field) {
                                     }
                                     if (c.custom_trust_s1) this.customTrustS1 = c.custom_trust_s1;
                                     if (c.custom_trust_s2) this.customTrustS2 = c.custom_trust_s2;
-                                    // Never overwrite a current cart/edited SEO title with a stale cover_customizations title
-                                    const curCartTitle = (cartItem && cartItem.shopee_title || '').trim();
-                                    const curRawName = (p.ktw_name || p.name || '').trim();
-                                    if (c.shopee_title && (!curCartTitle || curCartTitle === curRawName) && (!this.itemShopeeTitle || this.itemShopeeTitle === curRawName)) {
+                                    // Apply authoritative custom SEO title from Neon Cloud when present
+                                    if (c.has_custom_shopee_title && c.shopee_title) {
                                         this.itemShopeeTitle = c.shopee_title;
+                                        this.itemHasCustomSeoTitle = true;
                                     }
                                     if (Array.isArray(c.unframed_images)) this.unframedUrls = [...c.unframed_images];
                                     if (c.cover_mode) this.coverMode = c.cover_mode;
@@ -7725,7 +7766,7 @@ toggleListedSort(field) {
 
                     // Fetch defaults and KTW raw specifications
                     try {
-                        const dRes = await fetch(`/api/cover-spec-defaults/${encodeURIComponent(sku)}?shop_name=${encodeURIComponent(this.shopName)}`, { headers: authHdrs });
+                        const dRes = await fetch(`/api/cover-spec-defaults/${encodeURIComponent(sku)}?shop_name=${encodeURIComponent(this.shopName)}&shop_id=${encodeURIComponent(activeSid)}`, { headers: authHdrs });
                         if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
                         if (dRes.ok) {
                             const dData = await dRes.json();
@@ -7787,18 +7828,33 @@ toggleListedSort(field) {
                             }
                             const curCartT = (cartItem && cartItem.shopee_title || '').trim();
                             const curRawT = (p.ktw_name || p.name || '').trim();
-                            const hasCurrentCartSeo = Boolean(curCartT && curCartT !== curRawT);
-                            if (hasCurrentCartSeo) {
-                                // Respect the cart item's current SEO title (e.g. newly updated SEO v3 or manual user edit)
+                            const hasCartCustomSeo = Boolean(cartItem && cartItem.has_custom_seo_title && curCartT && curCartT !== curRawT);
+                            if (hasCartCustomSeo) {
                                 this.itemShopeeTitle = curCartT;
+                                this.itemHasCustomSeoTitle = true;
                             } else if (dData.saved_shopee_title) {
+                                // Authoritative custom SEO title saved in Neon Cloud for THIS shop
                                 this.itemShopeeTitle = dData.saved_shopee_title;
-                                if (cartItem) cartItem.shopee_title = dData.saved_shopee_title;
-                            } else if (serverSaved?.shopee_title && (!this.itemShopeeTitle || this.itemShopeeTitle === p.name)) {
-                                this.itemShopeeTitle = serverSaved.shopee_title;
-                            } else if (dData.recommended_seo_title && (!this.itemShopeeTitle || this.itemShopeeTitle === p.name)) {
+                                this.itemHasCustomSeoTitle = true;
+                                if (cartItem) {
+                                    cartItem.shopee_title = dData.saved_shopee_title;
+                                    cartItem.has_custom_seo_title = true;
+                                }
+                            } else if (serverCust && serverCust.has_custom_shopee_title && serverCust.shopee_title) {
+                                this.itemShopeeTitle = serverCust.shopee_title;
+                                this.itemHasCustomSeoTitle = true;
+                            } else if (p.has_custom_seo_title && p.shopee_title && p.shopee_title.trim() !== curRawT) {
+                                this.itemShopeeTitle = p.shopee_title.trim();
+                                this.itemHasCustomSeoTitle = true;
+                            } else if (dData.recommended_seo_title) {
+                                // Not a manual custom override -> ALWAYS upgrade to latest live SEO v3!
                                 this.itemShopeeTitle = dData.recommended_seo_title;
-                                if (cartItem && (!cartItem.shopee_title || cartItem.shopee_title === p.name)) {
+                                this.itemHasCustomSeoTitle = false;
+                                if (this.activePreviewItem) {
+                                    this.activePreviewItem.shopee_title = dData.recommended_seo_title;
+                                    this.activePreviewItem.has_custom_seo_title = false;
+                                }
+                                if (cartItem && !cartItem.has_custom_seo_title) {
                                     cartItem.shopee_title = dData.recommended_seo_title;
                                 }
                             }
@@ -7809,7 +7865,7 @@ toggleListedSort(field) {
 
                     // Restore custom Shopee title if still empty
                     if (!this.itemShopeeTitle) {
-                        this.itemShopeeTitle = (cartItem && cartItem.shopee_title) || localCoverCustom?.shopee_title || p.shopee_title || p.name || '';
+                        this.itemShopeeTitle = (cartItem && cartItem.shopee_title) || (serverCust && serverCust.has_custom_shopee_title ? serverCust.shopee_title : '') || p.shopee_title || p.name || '';
                     }
 
                     // 2. Title: Restore saved custom title for this SKU if present; otherwise last used title or default
@@ -7858,16 +7914,39 @@ toggleListedSort(field) {
                     }
                     
                     const existingInQueue = this.selectedItems.find(i => i.sku === sku);
-                    if (existingInQueue && existingInQueue.excluded_indices) {
+                    // Preserve excluded images, unframed flags, and template choices from Cart -> Neon Cloud -> LocalStorage!
+                    // (NEVER wipe Neon Cloud exclusions/unframed back to [] just because the cart was cleared!)
+                    if (existingInQueue && Array.isArray(existingInQueue.excluded_indices) && existingInQueue.excluded_indices.length > 0) {
                         this.excludedImageIndices = [...existingInQueue.excluded_indices];
+                    } else if (serverCust && Array.isArray(serverCust.excluded_indices)) {
+                        this.excludedImageIndices = [...serverCust.excluded_indices];
+                    } else if (localCoverCustom && Array.isArray(localCoverCustom.excluded_indices)) {
+                        this.excludedImageIndices = [...localCoverCustom.excluded_indices];
                     } else {
                         this.excludedImageIndices = [];
                     }
 
-                    this.userManuallyTurnedOffTemplate = (existingInQueue && existingInQueue.use_template === false);
-                    this.unframedUrls = (existingInQueue && Array.isArray(existingInQueue.unframed_images)) ? [...existingInQueue.unframed_images] : [];
-                    this.customUseTemplate = !this.userManuallyTurnedOffTemplate;
-                    this.coverTemplateType = (existingInQueue && existingInQueue.template_type) || localStorage.getItem('megatool_cover_template_type') || 'auto_spec';
+                    if (existingInQueue && Array.isArray(existingInQueue.unframed_images) && existingInQueue.unframed_images.length > 0) {
+                        this.unframedUrls = [...existingInQueue.unframed_images];
+                    } else if (serverCust && Array.isArray(serverCust.unframed_images)) {
+                        this.unframedUrls = [...serverCust.unframed_images];
+                    } else if (localCoverCustom && Array.isArray(localCoverCustom.unframed_images)) {
+                        this.unframedUrls = [...localCoverCustom.unframed_images];
+                    } else {
+                        this.unframedUrls = [];
+                    }
+
+                    const savedUseTmpl = existingInQueue
+                        ? (existingInQueue.use_template !== false)
+                        : (serverCust ? (serverCust.use_template !== false && serverCust.cover_mode !== 'original')
+                            : (localCoverCustom ? (localCoverCustom.use_template !== false && localCoverCustom.cover_mode !== 'original') : true));
+                    this.userManuallyTurnedOffTemplate = !savedUseTmpl;
+                    this.customUseTemplate = savedUseTmpl;
+                    this.coverTemplateType = (existingInQueue && existingInQueue.template_type)
+                        || (serverCust && serverCust.template_type)
+                        || (localCoverCustom && localCoverCustom.template_type)
+                        || localStorage.getItem('megatool_cover_template_type')
+                        || 'auto_spec';
 
                     try {
                         const res = await fetch(`/api/product-images/${encodeURIComponent(sku)}`, { headers: authHdrs });
@@ -7886,12 +7965,17 @@ toggleListedSort(field) {
                                 }
                             }
                             if (imgs.length > 0) {
-                                // Apply user's saved custom image order if present
-                                const customOrder = this.getCustomImageOrder(sku);
+                                // Apply user's saved custom image order from Cart -> Neon Cloud -> LocalStorage (resilient URL match!)
+                                const customOrder = (existingInQueue && Array.isArray(existingInQueue.custom_image_order) && existingInQueue.custom_image_order.length > 0)
+                                    ? existingInQueue.custom_image_order
+                                    : (serverCust && Array.isArray(serverCust.custom_image_order) && serverCust.custom_image_order.length > 0)
+                                        ? serverCust.custom_image_order
+                                        : (this.getCustomImageOrder(sku)
+                                            || (localCoverCustom && Array.isArray(localCoverCustom.custom_image_order) && localCoverCustom.custom_image_order.length > 0 ? localCoverCustom.custom_image_order : null));
                                 if (customOrder && Array.isArray(customOrder) && customOrder.length > 0) {
                                     imgs.sort((a, b) => {
-                                        const idxA = customOrder.indexOf(a);
-                                        const idxB = customOrder.indexOf(b);
+                                        const idxA = this._matchImageOrderIndex(a, customOrder);
+                                        const idxB = this._matchImageOrderIndex(b, customOrder);
                                         if (idxA !== -1 && idxB !== -1) return idxA - idxB;
                                         if (idxA !== -1) return -1;
                                         if (idxB !== -1) return 1;
@@ -7899,6 +7983,20 @@ toggleListedSort(field) {
                                     });
                                 }
                                 this.activePreviewItem.all_images = imgs.filter(u => !this.isCollageDeleted(u));
+
+                                // Re-map URL-based exclusions cleanly onto the sorted image array when available
+                                const savedExclUrls = (existingInQueue && Array.isArray(existingInQueue.excluded_image_urls) && existingInQueue.excluded_image_urls.length > 0)
+                                    ? existingInQueue.excluded_image_urls
+                                    : (serverCust && Array.isArray(serverCust.excluded_image_urls) && serverCust.excluded_image_urls.length > 0)
+                                        ? serverCust.excluded_image_urls
+                                        : (localCoverCustom && Array.isArray(localCoverCustom.excluded_image_urls) && localCoverCustom.excluded_image_urls.length > 0 ? localCoverCustom.excluded_image_urls : null);
+                                if (savedExclUrls) {
+                                    this.excludedImageIndices = this.activePreviewItem.all_images
+                                        .map((u, idx) => this._matchImageOrderIndex(u, savedExclUrls) >= 0 ? idx : -1)
+                                        .filter(idx => idx >= 0);
+                                } else {
+                                    this.excludedImageIndices = (this.excludedImageIndices || []).filter(i => i >= 0 && i < this.activePreviewItem.all_images.length);
+                                }
                                 if (cartItem) {
                                     cartItem.all_images = this.activePreviewItem.all_images;
                                     cartItem.custom_image_order = this.activePreviewItem.all_images;
@@ -8180,6 +8278,9 @@ toggleListedSort(field) {
                 saveCurrentCoverCustomizations(targetSku = null) {
                     const sku = targetSku || (this.activePreviewItem?.sku || this.activePreviewItem?.code);
                     if (!sku) return;
+                    const curAllImgs = [...(this.activePreviewItem?.all_images || [])];
+                    const curExclIndices = [...(this.excludedImageIndices || [])];
+                    const curExclUrls = curExclIndices.map(i => curAllImgs[i]).filter(Boolean);
                     const customData = {
                         custom_model: this.customCoverModel,
                         custom_category: this.customCoverCategory,
@@ -8187,13 +8288,14 @@ toggleListedSort(field) {
                         custom_spec_cards: JSON.parse(JSON.stringify(this.customSpecCards || [])),
                         custom_trust_s1: this.customTrustS1,
                         custom_trust_s2: this.customTrustS2,
-                        shopee_title: this.itemShopeeTitle,
-                        use_template: true, // Default: MEGATOOL frame is ON for all products
+                        shopee_title: this.itemHasCustomSeoTitle ? this.itemShopeeTitle : null,
+                        use_template: !this.userManuallyTurnedOffTemplate,
                         unframed_images: [...(this.unframedUrls || [])],
                         cover_mode: this.coverMode || 'custom',
                         template_type: this.coverTemplateType || 'auto_spec',
-                        custom_image_order: [...(this.activePreviewItem?.all_images || [])],
-                        excluded_indices: [...(this.excludedImageIndices || [])],
+                        custom_image_order: curAllImgs,
+                        excluded_indices: curExclIndices,
+                        excluded_image_urls: curExclUrls,
                         updated_at: Date.now()
                     };
 
@@ -8213,7 +8315,12 @@ toggleListedSort(field) {
                         cartItem.custom_spec_cards = JSON.parse(JSON.stringify(this.customSpecCards || []));
                         cartItem.custom_trust_s1 = this.customTrustS1;
                         cartItem.custom_trust_s2 = this.customTrustS2;
+                        cartItem.excluded_indices = curExclIndices;
+                        cartItem.excluded_image_urls = curExclUrls;
+                        cartItem.unframed_images = [...(this.unframedUrls || [])];
+                        if (curAllImgs.length > 0) cartItem.custom_image_order = curAllImgs;
                         cartItem.shopee_title = this.itemShopeeTitle;
+                        cartItem.has_custom_seo_title = Boolean(this.itemHasCustomSeoTitle);
                         this.saveCartToStorage();
                     }
 
@@ -8818,6 +8925,9 @@ toggleListedSort(field) {
                 syncActiveItemShopeeTitle() {
                     if (!this.activePreviewItem) return;
                     const sku = this.activePreviewItem.sku || this.activePreviewItem.code;
+                    this.itemHasCustomSeoTitle = true;
+                    this.activePreviewItem.shopee_title = this.itemShopeeTitle;
+                    this.activePreviewItem.has_custom_seo_title = true;
                     const it = this.selectedItems.find(i => i.sku === sku);
                     if (it) {
                         it.shopee_title = this.itemShopeeTitle;
@@ -9152,6 +9262,7 @@ toggleListedSort(field) {
                         this.selectedItems[existingIndex].custom_image_order = [...allImgs];
                         this.selectedItems[existingIndex].cdn_url = cdnUrl;
                         this.selectedItems[existingIndex].excluded_indices = [...this.excludedImageIndices];
+                        this.selectedItems[existingIndex].excluded_image_urls = (this.excludedImageIndices || []).map(i => allImgs[i]).filter(Boolean);
                         this.selectedItems[existingIndex].badge = this.customBadgeText;
                         this.selectedItems[existingIndex].use_template = itemUseTemplate;
                         this.selectedItems[existingIndex].template_type = this.coverTemplateType || 'auto_spec';
@@ -9163,6 +9274,7 @@ toggleListedSort(field) {
                         this.selectedItems[existingIndex].custom_trust_s1 = this.customTrustS1;
                         this.selectedItems[existingIndex].custom_trust_s2 = this.customTrustS2;
                         this.selectedItems[existingIndex].shopee_title = this.itemShopeeTitle;
+                        this.selectedItems[existingIndex].has_custom_seo_title = Boolean(this.itemHasCustomSeoTitle);
                     } else {
                         const costVal = (this.activePreviewItem.price && this.activePreviewItem.price.value)
                             ? parseFloat(this.activePreviewItem.price.value)
@@ -9188,6 +9300,8 @@ toggleListedSort(field) {
                             custom_image_order: [...allImgs],
                             cdn_url: cdnUrl,
                             excluded_indices: [...this.excludedImageIndices],
+                            excluded_image_urls: (this.excludedImageIndices || []).map(i => allImgs[i]).filter(Boolean),
+                            has_custom_seo_title: Boolean(this.itemHasCustomSeoTitle),
                             badge: this.customBadgeText,
                             use_template: itemUseTemplate,
                             template_type: this.coverTemplateType || 'auto_spec',

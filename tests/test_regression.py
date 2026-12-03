@@ -1215,3 +1215,85 @@ def test_product_assets_persist_across_cart_clear_and_readd_per_shop(client, aut
         assert l2["has_cover_customization"] is True
 
 
+def test_cover_customizations_image_order_fallback_excluded_urls_and_no_legacy_seo_freeze(client, auth_headers):
+    """Verify:
+    1. GET /api/cover-customizations/{sku} returns image_orders.json fallback and excluded_image_urls.
+    2. POST /api/cover-customizations does NOT freeze an untouched recommended SEO title into shopee_custom_titles.json.
+    3. listed_service.get_all_listed() never keeps legacy bracketed '[BRAND ...]' recommended_seo_title."""
+    sku = "P171-ORDER-TEST"
+    raw_imgs = ["https://shop.ktw.co.th/a1.jpg", "https://shop.ktw.co.th/a2.jpg", "https://shop.ktw.co.th/a3.jpg"]
+    reordered = ["https://shop.ktw.co.th/a3.jpg", "https://shop.ktw.co.th/a1.jpg", "https://shop.ktw.co.th/a2.jpg"]
+    fake_detail = {
+        "code": sku,
+        "name": "P171-ORDER-TEST เครื่องฉีดน้ำ 120 บาร์",
+        "manufacturer": "POLO",
+        "price": {"value": 2400},
+        "stock": {"stockLevel": 15},
+    }
+
+    with patch.object(ktw_service, "get_product_detail", return_value=fake_detail), \
+         patch.object(ktw_service, "get_cached_product_detail", return_value=fake_detail), \
+         patch.object(app_main, "get_product_detail", return_value=fake_detail), \
+         patch.object(app_main, "extract_product_images", return_value=list(raw_imgs)):
+
+        # 1. Seed image_orders.json ONLY (simulating user who reordered images earlier)
+        storage_service.save_json_store("image_orders.json", {sku: reordered})
+        r_get1 = client.get(f"/api/cover-customizations/{sku}?shop_id=shop_1", headers=auth_headers)
+        assert r_get1.status_code == 200
+        c1 = r_get1.json()["customizations"]
+        assert c1["custom_image_order"] == reordered
+        assert c1["has_custom_shopee_title"] is False
+
+        # 2. Save excluded_image_urls + untouched recommended SEO title -> MUST NOT pollute shopee_custom_titles.json!
+        rec_v3 = seo_service.build_recommended_seo_title_from_detail(sku, detail=fake_detail, brand="POLO", raw_name=fake_detail["name"])
+        r_save = client.post(
+            "/api/cover-customizations",
+            json={
+                "sku": sku,
+                "shop_id": "shop_1",
+                "shopee_title": rec_v3,
+                "custom_image_order": reordered,
+                "excluded_indices": [2],
+                "excluded_image_urls": ["https://shop.ktw.co.th/a2.jpg"],
+                "unframed_images": ["https://shop.ktw.co.th/a1.jpg"],
+            },
+            headers=auth_headers,
+        )
+        assert r_save.status_code == 200
+        assert title_service.get_custom_shopee_title(sku, shop_id="shop_1") is None
+
+        # Verify GET returns excluded_image_urls, excluded_indices, unframed_images, custom_image_order cleanly
+        c2 = client.get(f"/api/cover-customizations/{sku}?shop_id=shop_1", headers=auth_headers).json()["customizations"]
+        assert c2["custom_image_order"] == reordered
+        assert c2["excluded_indices"] == [2]
+        assert c2["excluded_image_urls"] == ["https://shop.ktw.co.th/a2.jpg"]
+        assert c2["unframed_images"] == ["https://shop.ktw.co.th/a1.jpg"]
+        assert c2["has_custom_shopee_title"] is False
+        assert "shopee_title" not in c2  # Stale non-authoritative title not resurrected!
+
+        # 3. Legacy bracketed '[POLO แท้ 100%] ...' cached in listed_products.json must upgrade to SEO v3!
+        storage_service.save_json_store(
+            "listed_products.json",
+            {
+                "shop_1": {
+                    sku: {
+                        "sku": sku,
+                        "name": fake_detail["name"],
+                        "ktw_name": fake_detail["name"],
+                        "brand": "POLO",
+                        "price": 3890,
+                        "cost_price": 2400,
+                        "shopee_url": "https://shopee.co.th/product/1/777",
+                        "recommended_seo_title": "[POLO แท้ 100%] เครื่องฉีดน้ำเก่ามาก ยาวกว่าเดิมเยอะมากๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆๆ",
+                    }
+                },
+                "shop_2": {},
+            },
+        )
+        with patch.object(ktw_service, "get_cached_product_detail", return_value=None):
+            listed_now = listed_service.get_all_listed(shop_id="shop_1", refresh_stock=False)
+            assert not listed_now[sku]["recommended_seo_title"].startswith("[")
+            assert not listed_now[sku]["shopee_title"].startswith("[")
+
+
+

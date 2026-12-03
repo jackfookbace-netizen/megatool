@@ -809,6 +809,8 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
                     it["unframed_images"] = []
             if not it.get("excluded_indices") and isinstance(cust_sku.get("excluded_indices"), list) and cust_sku["excluded_indices"]:
                 it["excluded_indices"] = list(cust_sku["excluded_indices"])
+            if not it.get("excluded_image_urls") and isinstance(cust_sku.get("excluded_image_urls"), list) and cust_sku["excluded_image_urls"]:
+                it["excluded_image_urls"] = list(cust_sku["excluded_image_urls"])
             if not it.get("template_type"):
                 it["template_type"] = cust_sku.get("template_type") or "auto_spec"
 
@@ -830,6 +832,13 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
             if raw_imgs:
                 had_dup_all = _has_broken_or_dup_imgs(it.get("all_images"))
                 had_dup_sel = _has_broken_or_dup_imgs(it.get("selected_images"))
+                # Re-map URL-based exclusions to exact indices on raw_imgs when present
+                excl_urls = it.get("excluded_image_urls") or cust_sku.get("excluded_image_urls")
+                if isinstance(excl_urls, list) and excl_urls:
+                    excl_url_set = {str(u).split("?")[0].strip() for u in excl_urls if u}
+                    mapped_excl = [idx_r for idx_r, u_r in enumerate(raw_imgs) if str(u_r).split("?")[0].strip() in excl_url_set]
+                    if mapped_excl:
+                        it["excluded_indices"] = mapped_excl
                 has_exclusions = bool(it.get("excluded_indices"))
                 it["all_images"] = raw_imgs
                 it["images"] = raw_imgs
@@ -1502,6 +1511,7 @@ class CoverCustomizationRequest(BaseModel):
     template_type: Optional[str] = "auto_spec"
     custom_image_order: Optional[List[str]] = None
     excluded_indices: Optional[List[int]] = None
+    excluded_image_urls: Optional[List[str]] = None
     shop_id: Optional[str] = "shop_1"
 
 @app.get("/api/cover-customizations")
@@ -1525,7 +1535,10 @@ def api_get_all_cover_customizations(user: dict = Depends(require_auth)):
 def api_get_cover_customizations(sku: str, shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
     sid = shop_id or "shop_1"
     data = load_json_store("cover_customizations.json", default=dict)
+    orders_db = load_json_store("image_orders.json", default=dict)
+    fallback_order = orders_db.get(sku) if isinstance(orders_db, dict) and isinstance(orders_db.get(sku), list) else None
     cust = data.get(sku) if isinstance(data, dict) else None
+    saved_t = get_custom_shopee_title(sku, shop_id=sid)
     if isinstance(cust, dict):
         cust = dict(cust)
         if cust.get("custom_spec_cards") or cust.get("custom_category"):
@@ -1544,26 +1557,39 @@ def api_get_cover_customizations(sku: str, shop_id: Optional[str] = Query("shop_
                         cust["custom_category"] = d_auto["category_title"]
                 except Exception as e_en:
                     print(f"Cover customization enrich warning for {sku}: {e_en}")
-        saved_t = get_custom_shopee_title(sku, shop_id=sid)
+        if not cust.get("custom_image_order") and fallback_order:
+            cust["custom_image_order"] = list(fallback_order)
         if saved_t:
             cust["shopee_title"] = saved_t
+            cust["has_custom_shopee_title"] = True
+        else:
+            # Never resurrect a stale non-authoritative title over fresh SEO v3
+            cust.pop("shopee_title", None)
+            cust["has_custom_shopee_title"] = False
         return {"success": True, "customizations": cust}
-    saved_t = get_custom_shopee_title(sku, shop_id=sid)
-    if saved_t:
-        return {"success": True, "customizations": {"shopee_title": saved_t}}
+    if saved_t or fallback_order:
+        res_cust = {"has_custom_shopee_title": bool(saved_t)}
+        if saved_t:
+            res_cust["shopee_title"] = saved_t
+        if fallback_order:
+            res_cust["custom_image_order"] = list(fallback_order)
+        return {"success": True, "customizations": res_cust}
     return {"success": True, "customizations": None}
 
 @app.post("/api/cover-customizations")
 def api_save_cover_customizations(req: CoverCustomizationRequest, user: dict = Depends(require_auth)):
     sid = req.shop_id or "shop_1"
     try:
+        from app.seo_service import build_recommended_seo_title_from_detail
+        from app.ktw_service import get_cached_product_detail
         with get_store_lock("cover_customizations.json"):
             data = load_json_store("cover_customizations.json", default=dict, raise_on_corrupt=True)
             if not isinstance(data, dict):
                 data = {}
             prev = data.get(req.sku) if isinstance(data.get(req.sku), dict) else {}
             existing_t = prev.get("shopee_title")
-            final_t = req.shopee_title.strip() if (req.shopee_title and req.shopee_title.strip()) else existing_t
+            req_t = (req.shopee_title or "").strip()
+            final_t = req_t if req_t else existing_t
             data[req.sku] = {
                 "custom_model": req.custom_model if req.custom_model is not None else prev.get("custom_model"),
                 "custom_category": req.custom_category if req.custom_category is not None else prev.get("custom_category"),
@@ -1578,11 +1604,17 @@ def api_save_cover_customizations(req: CoverCustomizationRequest, user: dict = D
                 "template_type": req.template_type or prev.get("template_type", "auto_spec"),
                 "custom_image_order": req.custom_image_order if req.custom_image_order is not None else prev.get("custom_image_order", []),
                 "excluded_indices": req.excluded_indices if req.excluded_indices is not None else prev.get("excluded_indices", []),
+                "excluded_image_urls": req.excluded_image_urls if req.excluded_image_urls is not None else prev.get("excluded_image_urls", []),
                 "updated_at": int(time.time())
             }
             save_json_store("cover_customizations.json", data)
-        if req.shopee_title and req.shopee_title.strip():
-            save_custom_shopee_title(req.sku, req.shopee_title.strip(), source="cover_modal", shop_id=sid)
+        if req_t:
+            det_c = get_cached_product_detail(req.sku) or {}
+            raw_n = (det_c.get("name") or "").strip() if isinstance(det_c, dict) else ""
+            rec_seo = build_recommended_seo_title_from_detail(req.sku, detail=det_c or None, raw_name=raw_n or req.sku)
+            # Only persist as custom SEO override when it genuinely differs from raw KTW name and recommended SEO v3
+            if req_t != raw_n and req_t != rec_seo:
+                save_custom_shopee_title(req.sku, req_t, source="cover_modal", shop_id=sid)
         if req.custom_image_order and isinstance(req.custom_image_order, list):
             with get_store_lock("image_orders.json"):
                 orders_db = load_json_store("image_orders.json", default=dict, raise_on_corrupt=True)
