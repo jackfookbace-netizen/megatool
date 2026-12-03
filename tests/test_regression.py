@@ -1090,3 +1090,128 @@ def test_saved_covers_and_clear_covers_strictly_isolated_by_shop(client, auth_he
     assert cart_after["shop_1"][0]["cdn_url"] == "https://iili.io/mega1111.jpg"
     assert cart_after["shop_2"][0]["selected_image"] == "https://shop.ktw.co.th/dc_1.jpg"
 
+
+def test_product_assets_persist_across_cart_clear_and_readd_per_shop(client, auth_headers):
+    """Clearing cart MUST NEVER erase saved covers, cover customizations, or custom SEO titles.
+    Re-adding the SKU later must auto-restore them per shop, and /api/listed + /api/search must surface badges."""
+    sku = "M011-PERSIST"
+    raw_imgs = ["https://shop.ktw.co.th/p1.jpg", "https://shop.ktw.co.th/p2.jpg", "https://shop.ktw.co.th/p3.jpg"]
+    fake_detail = {
+        "code": sku,
+        "name": "M011-PERSIST เครื่องเจียร 4 นิ้ว",
+        "manufacturer": "MAKITA",
+        "price": {"value": 950},
+        "stock": {"stockLevel": 25},
+    }
+    custom_seo = "MAKITA เครื่องเจียร 4 นิ้ว M011-PERSIST ชื่อ SEO แต่งเองจำถาวร"
+    saved_cov_cdn = "https://iili.io/mega_persist_cov.jpg"
+
+    with patch.object(ktw_service, "get_product_detail", return_value=fake_detail), \
+         patch.object(ktw_service, "get_cached_product_detail", return_value=fake_detail), \
+         patch.object(ktw_service, "prefetch_product_details", return_value=None), \
+         patch.object(app_main, "get_product_detail", return_value=fake_detail), \
+         patch.object(app_main, "extract_product_images", return_value=list(raw_imgs)):
+
+        # 1. Save cover, cover customizations (with excluded angle #2), and custom SEO title for shop_1
+        assert client.post(
+            "/api/saved-covers",
+            json={"sku": sku, "url": f"/static/covers/{sku}_megatool_auto_spec_abc_preview.jpg", "cdn_url": saved_cov_cdn, "shop_id": "shop_1"},
+            headers=auth_headers,
+        ).status_code == 200
+        assert client.post(
+            "/api/cover-customizations",
+            json={
+                "sku": sku,
+                "shop_id": "shop_1",
+                "custom_category": "เครื่องเจียรไฟฟ้า 4 นิ้ว",
+                "custom_model": "PERSIST-4",
+                "custom_spec_cards": [{"icon": "⚡", "label": "กำลังไฟ", "val": "720W"}],
+                "excluded_indices": [2],
+                "unframed_images": ["https://shop.ktw.co.th/p2.jpg"],
+                "shopee_title": custom_seo,
+            },
+            headers=auth_headers,
+        ).status_code == 200
+        listed_service.save_listed_product(
+            sku=sku, shopee_url="https://shopee.co.th/product/1/999",
+            name=custom_seo, brand="MAKITA", price=1590, cost_price=950,
+            image_url=raw_imgs[0], shop_id="shop_1",
+        )
+        listed_service.save_listed_product(
+            sku=sku, shopee_url="https://shopee.co.th/product/2/999",
+            name="BigPower Title", brand="MAKITA", price=1590, cost_price=950,
+            image_url=raw_imgs[0], shop_id="shop_2",
+        )
+
+        # 2. Clear shop_1 cart completely
+        assert client.post("/api/cart", json={"shop_id": "shop_1", "items": []}, headers=auth_headers).status_code == 200
+
+        # 3. Re-add SKU to shop_1 cart with raw KTW photo & recommended title (simulating fresh add from catalog)
+        rec_title = seo_service.build_recommended_seo_title_from_detail(sku, detail=fake_detail, brand="MAKITA", raw_name=fake_detail["name"])
+        assert client.post(
+            "/api/cart",
+            json={
+                "shop_id": "shop_1",
+                "items": [{
+                    "sku": sku,
+                    "name": fake_detail["name"],
+                    "ktw_name": fake_detail["name"],
+                    "brand": "MAKITA",
+                    "price": 1590,
+                    "cost_price": 950,
+                    "shopee_title": rec_title,
+                    "recommended_seo_title": rec_title,
+                    "image": raw_imgs[0],
+                    "selected_image": raw_imgs[0],
+                    "all_images": raw_imgs,
+                    "selected_images": raw_imgs,
+                }],
+            },
+            headers=auth_headers,
+        ).status_code == 200
+
+        # Custom SEO title MUST NOT have been silently deleted by POST /api/cart!
+        assert title_service.get_custom_shopee_title(sku, shop_id="shop_1") == custom_seo
+
+        # 4. GET /api/cart?shop_id=shop_1 MUST auto-restore saved cover, specs, exclusions, AND custom SEO title!
+        c1 = client.get("/api/cart?shop_id=shop_1", headers=auth_headers).json()["items"]
+        assert len(c1) == 1
+        it1 = c1[0]
+        assert it1["selected_image"] == saved_cov_cdn
+        assert it1["cdn_url"] == saved_cov_cdn
+        assert it1["shopee_title"] == custom_seo
+        assert it1["has_custom_seo_title"] is True
+        assert it1["custom_category"] == "เครื่องเจียรไฟฟ้า 4 นิ้ว"
+        assert it1["excluded_indices"] == [2]
+        assert it1["unframed_images"] == ["https://shop.ktw.co.th/p2.jpg"]
+        assert "https://shop.ktw.co.th/p3.jpg" not in it1["selected_images"]
+
+        # 5. Add same SKU to shop_2 cart -> MUST restore specs/exclusions but NEVER pull shop_1's red cover!
+        assert client.post(
+            "/api/cart",
+            json={
+                "shop_id": "shop_2",
+                "items": [{
+                    "sku": sku, "name": fake_detail["name"], "brand": "MAKITA", "price": 1590, "cost_price": 950,
+                    "image": raw_imgs[0], "selected_image": raw_imgs[0], "all_images": raw_imgs, "selected_images": raw_imgs,
+                }],
+            },
+            headers=auth_headers,
+        ).status_code == 200
+        c2 = client.get("/api/cart?shop_id=shop_2", headers=auth_headers).json()["items"]
+        assert c2[0]["selected_image"] == raw_imgs[0]  # Raw KTW, NOT shop_1 red cover!
+        assert c2[0]["custom_category"] == "เครื่องเจียรไฟฟ้า 4 นิ้ว"
+        assert c2[0]["excluded_indices"] == [2]
+
+        # 6. GET /api/listed exposes read-only saved_cover_url per shop without altering raw image_url
+        l1 = client.get("/api/listed?shop_id=shop_1", headers=auth_headers).json()["items"][0]
+        l2 = client.get("/api/listed?shop_id=shop_2", headers=auth_headers).json()["items"][0]
+        assert l1["image_url"] == raw_imgs[0]
+        assert l1["saved_cover_url"] == saved_cov_cdn
+        assert l1["has_saved_cover"] is True
+        assert l1["has_cover_customization"] is True
+        assert l2["saved_cover_url"] is None
+        assert l2["has_saved_cover"] is False
+        assert l2["has_cover_customization"] is True
+
+

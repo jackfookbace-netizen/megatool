@@ -310,7 +310,8 @@ def serve_cover_image(filename: str):
                     if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
                         if not matched_entry.get("cdn_url"):
                             try:
-                                _enqueue_batch_cdn_uploads([(file_path, sku, clean_target)], None)
+                                eff_sid = matched_entry.get("shop_id") or _infer_shop_id_from_name(matched_entry.get("shop_name"))
+                                _enqueue_batch_cdn_uploads([(file_path, sku, clean_target)], eff_sid)
                             except Exception as e_q:
                                 print(f"Queue CDN backfill warning for {safe_fn}: {e_q}")
                         return FileResponse(file_path, media_type="image/jpeg", headers=cache_headers)
@@ -418,13 +419,39 @@ def api_save_shop(shop_data: dict, request: Request, authorization: Optional[str
     updated = save_shop(shop_data)
     return {"success": True, "shop": updated}
 
+def _attach_saved_asset_metadata(product_dict: dict, sku: str, shop_covers: dict, cust_db: dict) -> dict:
+    """Attach read-only saved cover & customization indicators without altering raw image_url."""
+    entries = shop_covers.get(sku) if (sku and isinstance(shop_covers, dict)) else None
+    best_cov_url = None
+    cov_count = 0
+    if isinstance(entries, list) and entries:
+        cov_count = len(entries)
+        top = entries[0]
+        if isinstance(top, dict):
+            best_cov_url = top.get("cdn_url") or top.get("url") or None
+        elif isinstance(top, str) and top.strip():
+            best_cov_url = top.strip()
+    cust = cust_db.get(sku) if (sku and isinstance(cust_db, dict) and isinstance(cust_db.get(sku), dict)) else None
+    has_cust = bool(cust and any(
+        cust.get(k) for k in ("custom_spec_cards", "custom_category", "custom_model", "custom_hero_pills", "excluded_indices", "unframed_images")
+    ))
+    product_dict["saved_cover_url"] = best_cov_url
+    product_dict["saved_covers_count"] = cov_count
+    product_dict["has_saved_cover"] = bool(best_cov_url)
+    product_dict["has_cover_customization"] = has_cust
+    return product_dict
+
 @app.get("/api/listed")
 def api_get_listed(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
-    items = get_all_listed(shop_id=shop_id or "shop_1")
+    sid = shop_id or "shop_1"
+    items = get_all_listed(shop_id=sid)
+    shop_covers = _filter_saved_covers_for_shop(_load_saved_covers_db(), sid)
+    cust_db = load_json_store("cover_customizations.json", default=dict) or {}
     for item in items.values():
         if not item.get("ktw_url"):
             item["ktw_url"] = f"https://shop.ktw.co.th/p/{item.get('sku')}"
-    return {"items": list(items.values()), "total": len(items), "shop_id": shop_id}
+        _attach_saved_asset_metadata(item, (item.get("sku") or "").strip(), shop_covers, cust_db)
+    return {"items": list(items.values()), "total": len(items), "shop_id": sid}
 
 @app.post("/api/listed/sync-now")
 def api_sync_listed_now(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(require_auth)):
@@ -753,6 +780,14 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
         image_orders_db = load_json_store("image_orders.json", default=dict)
         if not isinstance(image_orders_db, dict):
             image_orders_db = {}
+        cust_db = load_json_store("cover_customizations.json", default=dict)
+        if not isinstance(cust_db, dict):
+            cust_db = {}
+        sc_for_cart = _load_saved_covers_db()
+
+        def _is_edited_cov(u: str) -> bool:
+            s = str(u or "")
+            return bool(s and ("iili.io" in s or "uguu.se" in s or "/static/covers/" in s or "_preview" in s))
 
         need_detail_set = set(need_detail_skus)
         cost_changed = False
@@ -760,20 +795,37 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
             if not isinstance(it, dict):
                 continue
             sku = (it.get("sku") or "").strip()
+            cust_sku = cust_db.get(sku) if (sku and isinstance(cust_db.get(sku), dict)) else {}
+
             if it.get("use_template") is None:
-                it["use_template"] = True
-            if "unframed_images" not in it or it.get("unframed_images") is None:
-                it["unframed_images"] = []
+                if cust_sku.get("cover_mode") == "original" or cust_sku.get("use_template") is False:
+                    it["use_template"] = False
+                else:
+                    it["use_template"] = True
+            if "unframed_images" not in it or not it.get("unframed_images"):
+                if isinstance(cust_sku.get("unframed_images"), list) and cust_sku["unframed_images"]:
+                    it["unframed_images"] = list(cust_sku["unframed_images"])
+                elif "unframed_images" not in it or it.get("unframed_images") is None:
+                    it["unframed_images"] = []
+            if not it.get("excluded_indices") and isinstance(cust_sku.get("excluded_indices"), list) and cust_sku["excluded_indices"]:
+                it["excluded_indices"] = list(cust_sku["excluded_indices"])
             if not it.get("template_type"):
-                it["template_type"] = "auto_spec"
+                it["template_type"] = cust_sku.get("template_type") or "auto_spec"
+
+            # Hydrate saved cover spec customizations onto cart item when missing (never overwrites explicit cart edits)
+            for c_field in ("custom_model", "custom_category", "custom_hero_pills", "custom_spec_cards", "custom_trust_s1", "custom_trust_s2"):
+                if not it.get(c_field) and cust_sku.get(c_field):
+                    it[c_field] = cust_sku[c_field]
 
             detail = (get_product_detail(sku) or {}) if sku in need_detail_set else (get_cached_product_detail(sku) or {})
             raw_imgs = extract_product_images(detail) if (detail and sku in need_detail_set) else list(it.get("all_images") or [])
-            saved_order = it.get("custom_image_order") or image_orders_db.get(sku)
+            saved_order = it.get("custom_image_order") or image_orders_db.get(sku) or cust_sku.get("custom_image_order")
             if saved_order and isinstance(saved_order, list):
-                it["custom_image_order"] = saved_order
-                if raw_imgs:
-                    raw_imgs.sort(key=lambda u: saved_order.index(u) if u in saved_order else 999)
+                clean_ord = [u for u in saved_order if u and not _is_edited_cov(u)]
+                if clean_ord:
+                    it["custom_image_order"] = clean_ord
+                    if raw_imgs:
+                        raw_imgs.sort(key=lambda u: clean_ord.index(u) if u in clean_ord else 999)
 
             if raw_imgs:
                 had_dup_all = _has_broken_or_dup_imgs(it.get("all_images"))
@@ -782,7 +834,7 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
                 it["all_images"] = raw_imgs
                 it["images"] = raw_imgs
                 cand_cover = it.get("cdn_url") or it.get("selected_image") or ""
-                is_custom_cover = bool(cand_cover and ("iili.io" in cand_cover or "/static/covers/" in cand_cover or "_preview" in cand_cover))
+                is_custom_cover = _is_edited_cov(cand_cover)
                 curr_sel = it.get("selected_images") or []
                 # Respect explicit excluded_indices — never resurrect images the user intentionally excluded!
                 if not has_exclusions and (had_dup_all or had_dup_sel or not curr_sel or (len(curr_sel) <= 2 and len(raw_imgs) > 1)):
@@ -795,6 +847,25 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
                         it["image"] = raw_imgs[0]
                         it["selected_images"] = list(raw_imgs)
                     cost_changed = True
+
+            # Auto-restore this shop's saved cover onto re-added cart items (strictly scoped to sid, never cross-shop!)
+            if sku and it.get("use_template") is not False:
+                cur_cov = it.get("cdn_url") or it.get("selected_image") or it.get("image") or ""
+                shop_cov_entries = sc_for_cart.get(_saved_cover_key(sku, sid)) or []
+                if not _is_edited_cov(cur_cov) and isinstance(shop_cov_entries, list) and shop_cov_entries:
+                    top_cov = shop_cov_entries[0]
+                    best_url = (top_cov.get("cdn_url") or top_cov.get("url")) if isinstance(top_cov, dict) else str(top_cov or "")
+                    if best_url:
+                        it["selected_image"] = best_url
+                        it["image"] = best_url
+                        if isinstance(top_cov, dict) and top_cov.get("cdn_url"):
+                            it["cdn_url"] = top_cov["cdn_url"]
+                        excl_set = set(it.get("excluded_indices") or [])
+                        raw_pool = [u for i_u, u in enumerate(it.get("all_images") or []) if u and not _is_edited_cov(u) and i_u not in excl_set]
+                        if not raw_pool:
+                            raw_pool = [u for u in (it.get("selected_images") or []) if u and not _is_edited_cov(u)]
+                        it["selected_images"] = [best_url] + [u for u in raw_pool if u != best_url][:8]
+                        cost_changed = True
 
             raw_ktw = (it.get("ktw_name") or it.get("name") or sku).strip()
             it["ktw_name"] = raw_ktw
@@ -826,7 +897,6 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
                     it["cost_price"] = listed_map[sku]["cost_price"]
                     cost_changed = True
 
-        sc_for_cart = _load_saved_covers_db()
         for it in items:
             if not isinstance(it, dict):
                 continue
@@ -905,11 +975,9 @@ def api_save_cart(req: SaveCartRequest, user: dict = Depends(require_auth)):
                 rec_seo = it.get("recommended_seo_title") or build_recommended_seo_title_from_detail(
                     sku, detail=det_c, brand=it.get("brand") or "", raw_name=raw_n or sku, is_variation_group=False
                 )
-                if s_title == rec_seo:
-                    # User reverted back to recommended SEO title -> remove stale custom override
-                    if get_custom_shopee_title(sku, shop_id=sid):
-                        delete_custom_shopee_title(sku, shop_id=sid)
-                else:
+                # Persist any custom SEO title permanently per (shop_id, sku).
+                # NEVER silently delete an existing custom title inside cart sync — only explicit reset endpoints delete it!
+                if s_title != rec_seo:
                     save_custom_shopee_title(sku, s_title, source="cart_sync", shop_id=sid)
         return {"success": True, "saved_count": len(req.items)}
     except Exception as e:
@@ -1197,6 +1265,8 @@ def api_search(
     is_hidden = (user is None)
     custom_titles_db = get_all_custom_shopee_titles(shop_id=sid)
     custom_titles_low = {k.strip().lower(): v for k, v in custom_titles_db.items() if isinstance(v, dict)}
+    shop_covers = _filter_saved_covers_for_shop(_load_saved_covers_db(), sid) if not is_hidden else {}
+    cust_db = (load_json_store("cover_customizations.json", default=dict) or {}) if not is_hidden else {}
     from app.seo_service import build_recommended_seo_title_from_detail
     from app.ktw_service import get_cached_product_detail
     filtered_products = []
@@ -1224,6 +1294,14 @@ def api_search(
             p["shopee_title"] = rec_seo
             p["has_custom_seo_title"] = False
 
+        if not is_hidden:
+            _attach_saved_asset_metadata(p, (sku or "").strip(), shop_covers, cust_db)
+        else:
+            p["saved_cover_url"] = None
+            p["saved_covers_count"] = 0
+            p["has_saved_cover"] = False
+            p["has_cover_customization"] = False
+
         if sku in listed_map:
             p["is_listed"] = True
             p["shopee_url"] = listed_map[sku].get("shopee_url")
@@ -1240,10 +1318,11 @@ def api_search(
     return data
 
 @app.get("/api/product/{sku}")
-def api_product(sku: str, request: Request, authorization: Optional[str] = Header(None)):
+def api_product(sku: str, request: Request, shop_id: Optional[str] = Query("shop_1"), authorization: Optional[str] = Header(None)):
     detail = get_product_detail(sku)
     if not detail:
         raise HTTPException(status_code=404, detail="Product not found")
+    sid = shop_id or "shop_1"
     user = get_current_user(request, authorization)
     res = dict(detail)
     is_hidden = (user is None)
@@ -1255,6 +1334,14 @@ def api_product(sku: str, request: Request, authorization: Optional[str] = Heade
     res["all_images"] = imgs
     res["image"] = imgs[0] if imgs else ""
     res["custom_images"] = get_custom_product_images(sku)
+    if not is_hidden:
+        shop_covers = _filter_saved_covers_for_shop(_load_saved_covers_db(), sid)
+        cust_db = load_json_store("cover_customizations.json", default=dict) or {}
+        _attach_saved_asset_metadata(res, sku.strip(), shop_covers, cust_db)
+        saved_t = get_custom_shopee_title(sku, shop_id=sid)
+        if saved_t:
+            res["shopee_title"] = saved_t
+            res["has_custom_seo_title"] = True
     return res
 
 class ImageOrderRequest(BaseModel):
@@ -2241,7 +2328,9 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
             item["template_type"] = "auto_spec"
             item["all_images"] = imgs
             item["images"] = imgs
-            item["selected_images"] = [clean_url] + (imgs[1:] if len(imgs) > 1 else [])
+            excl_set = set(item.get("excluded_indices") or cust_item.get("excluded_indices") or [])
+            extra_angles = [u for i_u, u in enumerate(imgs) if i_u > 0 and i_u not in excl_set][:8]
+            item["selected_images"] = [clean_url] + extra_angles
             item["custom_model"] = c_model
             item["custom_category"] = c_cat
             item["custom_hero_pills"] = c_pills

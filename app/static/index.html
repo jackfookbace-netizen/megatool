@@ -734,7 +734,8 @@
                                 <!-- Product Thumbnail Box -->
                                 <div class="relative bg-white aspect-square flex items-center justify-center p-4 border-b border-slate-100 cursor-pointer"
                                      @click="viewProductDetail(p.sku)">
-                                    <img :src="p.image || 'https://via.placeholder.com/300?text=No+Image'" 
+                                    <img :src="p.saved_cover_url || p.image || 'https://via.placeholder.com/300?text=No+Image'" 
+                                         @error="$event.target.src = p.image || 'https://via.placeholder.com/300?text=No+Image'"
                                          :alt="p.name" 
                                          class="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-300">
                                     
@@ -766,6 +767,30 @@
                                         <span class="w-1.5 h-1.5 rounded-full bg-white inline-block"></span>
                                         <span x-text="(p.stock > 0) ? ('สต็อก ' + p.stock.toLocaleString() + ' ชิ้น') : 'สินค้าหมด'"></span>
                                     </div>
+
+                                    <!-- Saved Cover / SEO Asset Indicator Bottom Right -->
+                                    <template x-if="p.saved_cover_url || p.has_cover_customization || p.has_custom_seo_title">
+                                        <div class="absolute bottom-2 right-2 flex items-center gap-1" @click.stop="openCoverPreview(p)">
+                                            <template x-if="p.saved_cover_url">
+                                                <span title="มีรูปปกแต่งเก็บไว้ถาวรในร้านนี้ (คลิกเพื่อดู/แก้ไข)"
+                                                      class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-indigo-600/95 text-white shadow-sm cursor-pointer hover:bg-indigo-700">
+                                                    🎨 ปกเก็บไว้
+                                                </span>
+                                            </template>
+                                            <template x-if="!p.saved_cover_url && p.has_cover_customization">
+                                                <span title="มีสเปคปกบันทึกไว้ถาวร (คลิกเพื่อดู/แต่งปก)"
+                                                      class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/95 text-white shadow-sm cursor-pointer hover:bg-amber-600">
+                                                    🛠️ สเปคเก็บไว้
+                                                </span>
+                                            </template>
+                                            <template x-if="p.has_custom_seo_title">
+                                                <span :title="'ชื่อ SEO ที่บันทึกไว้: ' + (p.shopee_title || '')"
+                                                      class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-700/95 text-white shadow-sm cursor-pointer">
+                                                    📌 SEO
+                                                </span>
+                                            </template>
+                                        </div>
+                                    </template>
                                 </div>
 
                                 <!-- Card Body -->
@@ -1353,8 +1378,11 @@
                                                 <template x-if="row.type === 'group_sub'">
                                                     <div class="flex items-center space-x-3 pl-5">
                                                         <span class="text-amber-500 font-mono text-base font-bold shrink-0 select-none">↳</span>
-                                                        <img :src="row.item.image_url || 'https://via.placeholder.com/40?text=KTW'" 
-                                                             class="w-9 h-9 rounded-lg object-contain bg-white border border-amber-200 p-0.5 shrink-0 group-hover/sub:scale-105 transition-transform">
+                                                        <img :src="row.item.saved_cover_url || row.item.image_url || 'https://via.placeholder.com/40?text=KTW'" 
+                                                             @error="$event.target.src = row.item.image_url || 'https://via.placeholder.com/40?text=KTW'"
+                                                             @click.stop="openCoverPreview(row.item)"
+                                                             :title="row.item.saved_cover_url ? 'มีรูปปกแต่งเก็บไว้ถาวร (คลิกเพื่อดู/แก้ไข)' : 'คลิกเพื่อแต่งรูปปก'"
+                                                             class="w-9 h-9 rounded-lg object-contain bg-white border border-amber-200 p-0.5 shrink-0 group-hover/sub:scale-105 transition-transform cursor-pointer">
                                                         <div class="min-w-0 flex-1">
                                                             <div class="flex items-center flex-wrap gap-2">
                                                                 <span class="px-2 py-0.5 rounded-md text-xs font-bold bg-amber-100/90 text-amber-900 border border-amber-300 inline-flex items-center space-x-1">
@@ -1362,6 +1390,12 @@
                                                                     <span>รุ่น:</span>
                                                                     <strong x-text="row.item.variation_name || row.item.name"></strong>
                                                                 </span>
+                                                                <template x-if="row.item.saved_cover_url">
+                                                                    <button type="button" @click.stop="openCoverPreview(row.item)"
+                                                                            class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 cursor-pointer">
+                                                                        🎨 ปกเก็บไว้
+                                                                    </button>
+                                                                </template>
                                                                 <template x-if="row.item.stock > 0">
                                                                     <span class="text-[11px] text-slate-500 font-normal">
                                                                         สต็อก: <strong class="text-emerald-600 font-medium" x-text="row.item.stock.toLocaleString() + ' ชิ้น'"></strong>
@@ -1380,8 +1414,11 @@
                                                 <!-- CASE C: SINGLE OR FLAT PRODUCT ROW -->
                                                 <template x-if="row.type === 'single' || row.type === 'flat'">
                                                     <div class="flex items-start space-x-3">
-                                                        <img :src="row.item.image_url || 'https://via.placeholder.com/60?text=KTW'" 
-                                                             class="w-11 h-11 rounded-xl object-contain bg-white border border-slate-200/80 p-1 shrink-0 group-hover:scale-105 transition-transform mt-0.5">
+                                                        <img :src="row.item.saved_cover_url || row.item.image_url || 'https://via.placeholder.com/60?text=KTW'" 
+                                                             @error="$event.target.src = row.item.image_url || 'https://via.placeholder.com/60?text=KTW'"
+                                                             @click.stop="openCoverPreview(row.item)"
+                                                             :title="row.item.saved_cover_url ? 'มีรูปปกแต่งเก็บไว้ถาวร (คลิกเพื่อดู/แก้ไข)' : 'คลิกเพื่อแต่งรูปปก'"
+                                                             class="w-11 h-11 rounded-xl object-contain bg-white border border-slate-200/80 p-1 shrink-0 group-hover:scale-105 transition-transform mt-0.5 cursor-pointer">
                                                         <div class="min-w-0 flex-1">
                                                             <!-- Display Mode: Full SEO Title + Quick Inline Edit Trigger -->
                                                             <template x-if="editingTitleSku !== row.item.sku">
@@ -1410,6 +1447,20 @@
                                                                         </template>
                                                                         <span class="text-[10px] text-slate-400 font-mono"
                                                                               x-text="'(' + (resolveShopeeSeoTitle(row.item, row.item.shopee_title) || '').length + '/120)'"></span>
+                                                                        <template x-if="row.item.saved_cover_url">
+                                                                            <button type="button" @click.stop="openCoverPreview(row.item)"
+                                                                                    title="มีรูปปกแต่งเก็บไว้ถาวรในร้านนี้ (คลิกเพื่อดู/แก้ไข)"
+                                                                                    class="inline-flex items-center space-x-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 cursor-pointer">
+                                                                                <span>🎨 ปกแต่งแล้ว (เก็บถาวร)</span>
+                                                                            </button>
+                                                                        </template>
+                                                                        <template x-if="!row.item.saved_cover_url && row.item.has_cover_customization">
+                                                                            <button type="button" @click.stop="openCoverPreview(row.item)"
+                                                                                    title="มีสเปคปกบันทึกไว้ถาวร (คลิกเพื่อแต่งปก)"
+                                                                                    class="inline-flex items-center space-x-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 cursor-pointer">
+                                                                                <span>🛠️ สเปคปกบันทึกไว้</span>
+                                                                            </button>
+                                                                        </template>
                                                                     </div>
                                                                 </div>
                                                             </template>
@@ -3966,6 +4017,121 @@
                     return sid === 'shop_1' ? 'megatool_saved_covers' : `megatool_saved_covers_${sid}`;
                 },
 
+                getCustomTitlesStorageKey(shopId = null) {
+                    const sid = shopId || this.activeShopId || 'shop_1';
+                    return sid === 'shop_1' ? 'megatool_custom_shopee_titles' : `megatool_custom_shopee_titles_${sid}`;
+                },
+
+                _isEditedCoverUrl(u) {
+                    const s = String(u || '');
+                    return Boolean(s && (s.includes('/static/covers/') || s.includes('iili.io/') || s.includes('uguu.se/') || s.includes('_preview')));
+                },
+
+                // Permanently attach saved cover, cover specs, image order, and custom SEO title back onto a cart item when re-added!
+                _hydrateCartItemWithSavedAssets(cartItem, shopId = null) {
+                    if (!cartItem || !cartItem.sku) return cartItem;
+                    const sku = String(cartItem.sku).trim();
+                    const sid = shopId || this.activeShopId || 'shop_1';
+                    try {
+                        const ordersAll = JSON.parse(localStorage.getItem('megatool_image_orders') || '{}');
+                        const custAll = JSON.parse(localStorage.getItem('megatool_cover_customizations') || '{}');
+                        const scAll = JSON.parse(localStorage.getItem(this.getSavedCoversStorageKey(sid)) || '{}');
+                        const titlesAll = JSON.parse(localStorage.getItem(this.getCustomTitlesStorageKey(sid)) || '{}');
+
+                        const cust = (custAll && typeof custAll[sku] === 'object') ? custAll[sku] : null;
+                        const savedOrd = (ordersAll && Array.isArray(ordersAll[sku]) && ordersAll[sku].length > 0)
+                            ? ordersAll[sku]
+                            : (cust && Array.isArray(cust.custom_image_order) && cust.custom_image_order.length > 0 ? cust.custom_image_order : null);
+
+                        if (savedOrd && Array.isArray(cartItem.all_images) && cartItem.all_images.length > 0) {
+                            const cleanOrd = savedOrd.filter(u => u && !this._isEditedCoverUrl(u));
+                            if (cleanOrd.length > 0) {
+                                cartItem.custom_image_order = [...cleanOrd];
+                                cartItem.all_images.sort((a, b) => {
+                                    const ia = cleanOrd.indexOf(a);
+                                    const ib = cleanOrd.indexOf(b);
+                                    return (ia >= 0 ? ia : 999) - (ib >= 0 ? ib : 999);
+                                });
+                            }
+                        }
+
+                        if (cust) {
+                            if (!cartItem.custom_model && cust.custom_model) cartItem.custom_model = cust.custom_model;
+                            if (!cartItem.custom_category && cust.custom_category) cartItem.custom_category = cust.custom_category;
+                            if ((!cartItem.custom_hero_pills || cartItem.custom_hero_pills.length === 0) && Array.isArray(cust.custom_hero_pills) && cust.custom_hero_pills.length > 0) {
+                                cartItem.custom_hero_pills = [...cust.custom_hero_pills];
+                            }
+                            if ((!cartItem.custom_spec_cards || cartItem.custom_spec_cards.length === 0) && Array.isArray(cust.custom_spec_cards) && cust.custom_spec_cards.length > 0) {
+                                cartItem.custom_spec_cards = JSON.parse(JSON.stringify(cust.custom_spec_cards));
+                            }
+                            if (!cartItem.custom_trust_s1 && cust.custom_trust_s1) cartItem.custom_trust_s1 = cust.custom_trust_s1;
+                            if (!cartItem.custom_trust_s2 && cust.custom_trust_s2) cartItem.custom_trust_s2 = cust.custom_trust_s2;
+                            if ((!cartItem.unframed_images || cartItem.unframed_images.length === 0) && Array.isArray(cust.unframed_images) && cust.unframed_images.length > 0) {
+                                cartItem.unframed_images = [...cust.unframed_images];
+                            }
+                            if ((!cartItem.excluded_indices || cartItem.excluded_indices.length === 0) && Array.isArray(cust.excluded_indices) && cust.excluded_indices.length > 0) {
+                                cartItem.excluded_indices = [...cust.excluded_indices];
+                            }
+                            if (cust.template_type && !cartItem.template_type) cartItem.template_type = cust.template_type;
+                            if (cust.cover_mode === 'original' || cust.use_template === false) {
+                                cartItem.use_template = false;
+                            }
+                        }
+
+                        // Restore permanently saved custom SEO title for THIS shop if not already custom
+                        const savedTitle = titlesAll && typeof titlesAll[sku] === 'string' ? titlesAll[sku].trim() : '';
+                        const rawName = (cartItem.ktw_name || cartItem.name || '').trim();
+                        if (savedTitle && savedTitle !== rawName && !cartItem.has_custom_seo_title) {
+                            cartItem.shopee_title = savedTitle;
+                            cartItem.has_custom_seo_title = true;
+                        }
+
+                        // Restore permanently saved edited cover for THIS shop only (never cross-shop!)
+                        const exclSet = new Set(Array.isArray(cartItem.excluded_indices) ? cartItem.excluded_indices : []);
+                        const rawPool = (Array.isArray(cartItem.all_images) ? cartItem.all_images : [])
+                            .filter((u, idx) => u && !this._isEditedCoverUrl(u) && !exclSet.has(idx));
+
+                        const curCover = cartItem.cdn_url || cartItem.selected_image || cartItem.image || '';
+                        const shopCovers = (scAll && Array.isArray(scAll[sku])) ? scAll[sku] : [];
+                        if (cartItem.use_template !== false && !this._isEditedCoverUrl(curCover) && shopCovers.length > 0) {
+                            const top = shopCovers[0];
+                            const bestUrl = (typeof top === 'object' ? (top.cdn_url || top.url) : top) || '';
+                            if (bestUrl) {
+                                cartItem.selected_image = bestUrl;
+                                cartItem.image = bestUrl;
+                                cartItem.cdn_url = (typeof top === 'object' && top.cdn_url) ? top.cdn_url : null;
+                                cartItem.selected_images = [bestUrl, ...rawPool.filter(u => u !== bestUrl)].slice(0, 9);
+                            }
+                        } else if (exclSet.size > 0 && rawPool.length > 0 && !this._isEditedCoverUrl(curCover)) {
+                            cartItem.selected_images = rawPool.slice(0, 9);
+                            cartItem.selected_image = rawPool[0];
+                            cartItem.image = rawPool[0];
+                        }
+                    } catch (e) {}
+                    return cartItem;
+                },
+
+                // Keep Catalog cards & Listed Products rows immediately in sync when covers/specs are saved or cleared
+                _syncProductSavedCoverBadge(sku, coverUrl, hasCust = null) {
+                    if (!sku) return;
+                    const applyTo = (arr) => {
+                        if (!Array.isArray(arr)) return;
+                        for (const p of arr) {
+                            if (p && p.sku === sku) {
+                                if (coverUrl !== undefined) {
+                                    p.saved_cover_url = coverUrl || null;
+                                    p.has_saved_cover = Boolean(coverUrl);
+                                }
+                                if (hasCust !== null) {
+                                    p.has_cover_customization = Boolean(hasCust);
+                                }
+                            }
+                        }
+                    };
+                    applyTo(this.products);
+                    applyTo(this.listedProducts);
+                },
+
                 stripHtml(raw) {
                     if (!raw) return '';
                     try {
@@ -4119,6 +4285,7 @@
                     this.loadingCart = true;
                     try {
                         const scStorageKey = this.getSavedCoversStorageKey(targetShop);
+                        const ctStorageKey = this.getCustomTitlesStorageKey(targetShop);
                         fetch(`/api/saved-covers?shop_id=${encodeURIComponent(targetShop)}`, { headers: this.getHeaders() })
                             .then(r => r.ok ? r.json() : null)
                             .then(scData => {
@@ -4130,6 +4297,22 @@
                                             cleanMap[k] = this.deduplicateSavedCovers(v);
                                         }
                                         localStorage.setItem(scStorageKey, JSON.stringify(cleanMap));
+                                    } catch (e) {}
+                                }
+                            })
+                            .catch(() => {});
+
+                        fetch(`/api/shopee/custom-titles?shop_id=${encodeURIComponent(targetShop)}`, { headers: this.getHeaders() })
+                            .then(r => r.ok ? r.json() : null)
+                            .then(ctData => {
+                                if (ctData && ctData.titles && typeof ctData.titles === 'object') {
+                                    try {
+                                        const flat = {};
+                                        for (const [k, v] of Object.entries(ctData.titles)) {
+                                            if (v && typeof v === 'object' && v.title) flat[k] = String(v.title).trim();
+                                            else if (typeof v === 'string' && v.trim()) flat[k] = v.trim();
+                                        }
+                                        localStorage.setItem(ctStorageKey, JSON.stringify(flat));
                                     } catch (e) {}
                                 }
                             })
@@ -4686,7 +4869,7 @@
                         if (existing.custom_trust_s2) base.custom_trust_s2 = existing.custom_trust_s2;
                         if (existing.custom_image_order) base.custom_image_order = [...existing.custom_image_order];
                     }
-                    return base;
+                    return this._hydrateCartItemWithSavedAssets(base, this.activeShopId || 'shop_1');
                 },
 
                 addSingleListedToQueue(item, openModal = true) {
@@ -4915,7 +5098,7 @@
                         const listedItem = this.listedProducts.find(i => i.sku === sku);
                         
                         const [res, imgRes] = await Promise.all([
-                            fetch(`/api/product/${encodeURIComponent(sku)}`, { headers: this.getHeaders() }),
+                            fetch(`/api/product/${encodeURIComponent(sku)}?shop_id=${encodeURIComponent(this.activeShopId || 'shop_1')}`, { headers: this.getHeaders() }),
                             fetch(`/api/product-images/${encodeURIComponent(sku)}`, { headers: this.getHeaders() })
                         ]);
                         if (seq !== this._detailModalSeq || !this.showDetailModal) return;
@@ -5448,6 +5631,11 @@ toggleListedSort(field) {
                             this.viewingSavedCover = false;
                         }
 
+                        // Sync product cards / listed rows so cleared cover badges disappear immediately
+                        for (const sku of skus) {
+                            this._syncProductSavedCoverBadge(sku, null);
+                        }
+
                         await this.saveCartToStorage(true);
                         alert(`✅ ล้างเฉพาะรูปปกที่แต่งแล้วเรียบร้อย (${data.cleared_covers || 0} รูป จาก ${skus.length} สินค้า)\nสินค้า ชื่อ SEO ราคา และรูปต้นฉบับ KTW ทั้งหมดยังอยู่ครบครับ`);
                     } catch (e) {
@@ -5612,6 +5800,11 @@ toggleListedSort(field) {
                             }
                         }
                         if (processedTotal > 0) {
+                            for (const it of (this.selectedItems || [])) {
+                                if (it && it.sku && (it.cdn_url || it.selected_image)) {
+                                    this._syncProductSavedCoverBadge(it.sku, it.cdn_url || it.selected_image, true);
+                                }
+                            }
                             await this.saveCartToStorage(true);
                         }
                         if (failedChunks === 0 && processedTotal > 0) {
@@ -6286,7 +6479,7 @@ toggleListedSort(field) {
                     this.attachError = null;
                     this.fetchingAttachSku = true;
                     try {
-                        const res = await fetch(`/api/product/${encodeURIComponent(sku)}`, { headers: this.getHeaders() });
+                        const res = await fetch(`/api/product/${encodeURIComponent(sku)}?shop_id=${encodeURIComponent(this.activeShopId || 'shop_1')}`, { headers: this.getHeaders() });
                         if (res.ok) {
                             const data = await res.json();
                             const firstImg = data.image || data.image_url
@@ -6685,9 +6878,10 @@ toggleListedSort(field) {
                 removeCustomTitleLocalBackup(sku) {
                     if (!sku) return;
                     try {
-                        const map = JSON.parse(localStorage.getItem('megatool_custom_shopee_titles') || '{}');
+                        const ctKey = this.getCustomTitlesStorageKey();
+                        const map = JSON.parse(localStorage.getItem(ctKey) || '{}');
                         delete map[sku.trim()];
-                        localStorage.setItem('megatool_custom_shopee_titles', JSON.stringify(map));
+                        localStorage.setItem(ctKey, JSON.stringify(map));
                     } catch (e) {}
                 },
 
@@ -6873,11 +7067,13 @@ toggleListedSort(field) {
                             ? [...p.all_images]
                             : (p.images && p.images.length > 0 ? [...p.images] : (p.image ? [p.image] : []));
                         const costVal = (p.price && p.price.value) ? parseFloat(p.price.value) : (parseFloat(p.cost_price) || 0);
-                        this.selectedItems.push({
+                        const newCartItem = this._hydrateCartItemWithSavedAssets({
                             sku: sku,
                             name: p.name,
-                            ktw_name: p.name,
+                            ktw_name: p.ktw_name || p.name,
+                            recommended_seo_title: this.getRecommendedSeoTitle(p),
                             shopee_title: this.resolveShopeeSeoTitle(p, p.shopee_title),
+                            has_custom_seo_title: Boolean(p.has_custom_seo_title),
                             custom_model: p.custom_model || '',
                             cost_price: costVal,
                             price: this.getProductPrice(p),
@@ -6887,11 +7083,13 @@ toggleListedSort(field) {
                             all_images: allImgs,
                             selected_images: [...allImgs],
                             excluded_indices: [],
+                            unframed_images: [],
                             use_template: true,
                             template_type: 'auto_spec',
                             variation_name: this.autoCleanOptionName(p.name, sku, p.brand || p.manufacturer),
                             stock: p.stock?.stockLevel || p.stock || 0
-                        });
+                        }, this.activeShopId || 'shop_1');
+                        this.selectedItems.push(newCartItem);
                     }
                     this.saveCartToStorage();
                     this.$nextTick(() => lucide.createIcons());
@@ -6953,7 +7151,7 @@ toggleListedSort(field) {
                 },
 
                 async clearQueue() {
-                    if (confirm('คุณต้องการล้างสินค้าทั้งหมดในตะกร้าใช่หรือไม่?')) {
+                    if (confirm('คุณต้องการล้างสินค้าทั้งหมดออกจากตะกร้าใช่หรือไม่?\n\n✅ ไม่ต้องห่วง: รูปปกที่แต่งไว้ สเปคปก ลำดับรูป และชื่อ SEO ที่แก้ไขไว้ทั้งหมดจะยังถูกเก็บติดไว้กับสินค้าแต่ละตัวบน Cloud ถาวร เมื่อหยิบสินค้าเดิมเข้าตะกร้าใหม่ระบบจะดึงกลับมาให้ทันทีครับ')) {
                         this.selectedItems = [];
                         this.groupParentTitle = '';
                         this.comparisonCardUrl = null;
@@ -7437,7 +7635,7 @@ toggleListedSort(field) {
                             })
                             .catch(() => {});
 
-                        serverCustomPromise = fetch(`/api/cover-customizations/${encodeURIComponent(sku)}`, { headers: authHdrs })
+                        serverCustomPromise = fetch(`/api/cover-customizations/${encodeURIComponent(sku)}?shop_id=${encodeURIComponent(activeSid)}`, { headers: authHdrs })
                             .then(r => r.ok ? r.json() : null)
                             .then(data => {
                                 if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
@@ -8033,8 +8231,9 @@ toggleListedSort(field) {
                     // 4. Debounced Background Server Sync (prevents 100+ rapid POST storms while typing)
                     if (!this._coverCustomSaveTimers) this._coverCustomSaveTimers = {};
                     if (this._coverCustomSaveTimers[sku]) clearTimeout(this._coverCustomSaveTimers[sku]);
-                    const payloadSnapshot = { sku: sku, ...customData };
+                    const payloadSnapshot = { sku: sku, shop_id: this.activeShopId || 'shop_1', ...customData };
                     const authHdrs = this.getHeaders();
+                    this._syncProductSavedCoverBadge(sku, undefined, true);
                     this._coverCustomSaveTimers[sku] = setTimeout(() => {
                         delete this._coverCustomSaveTimers[sku];
                         fetch('/api/cover-customizations', {
@@ -8186,6 +8385,7 @@ toggleListedSort(field) {
                         all[sku] = this.savedCoverImages;
                         localStorage.setItem(scKey, JSON.stringify(all));
                     } catch (e) {}
+                    this._syncProductSavedCoverBadge(sku, cdnUrl || coverUrl, true);
                     
                     fetch('/api/saved-covers', {
                         method: 'POST',
@@ -8260,6 +8460,10 @@ toggleListedSort(field) {
                             all[sku] = this.savedCoverImages;
                             localStorage.setItem(scKey, JSON.stringify(all));
                         } catch (e) {}
+                        const nextTopCov = (this.savedCoverImages && this.savedCoverImages.length > 0)
+                            ? (typeof this.savedCoverImages[0] === 'object' ? (this.savedCoverImages[0].cdn_url || this.savedCoverImages[0].url) : this.savedCoverImages[0])
+                            : null;
+                        this._syncProductSavedCoverBadge(sku, nextTopCov);
                         
                         fetch('/api/saved-covers', {
                             method: 'DELETE',
@@ -8560,16 +8764,18 @@ toggleListedSort(field) {
                 saveCustomTitleLocalBackup(sku, title) {
                     if (!sku || !title || !title.trim()) return;
                     try {
-                        const map = JSON.parse(localStorage.getItem('megatool_custom_shopee_titles') || '{}');
+                        const ctKey = this.getCustomTitlesStorageKey();
+                        const map = JSON.parse(localStorage.getItem(ctKey) || '{}');
                         map[sku.trim()] = title.trim();
-                        localStorage.setItem('megatool_custom_shopee_titles', JSON.stringify(map));
+                        localStorage.setItem(ctKey, JSON.stringify(map));
                     } catch (e) {}
                 },
 
                 async syncCustomTitlesWithCloud() {
                     const shopId = this.activeShopId || 'shop_1';
+                    const ctKey = this.getCustomTitlesStorageKey(shopId);
                     try {
-                        const localMap = JSON.parse(localStorage.getItem('megatool_custom_shopee_titles') || '{}');
+                        const localMap = JSON.parse(localStorage.getItem(ctKey) || '{}');
                         const res = await fetch('/api/shopee/sync-custom-titles', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
@@ -8584,7 +8790,7 @@ toggleListedSort(field) {
                                     if (v && v.title) authoritative[k] = v.title;
                                     else if (typeof v === 'string' && v.trim()) authoritative[k] = v.trim();
                                 }
-                                localStorage.setItem('megatool_custom_shopee_titles', JSON.stringify(authoritative));
+                                localStorage.setItem(ctKey, JSON.stringify(authoritative));
                             }
                         }
                     } catch (e) {
