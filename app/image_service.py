@@ -1168,26 +1168,38 @@ def _compute_standard_frame_placement(raw_img, canvas_size: int, hd_scale: int, 
     return new_w, new_h, px, py
 
 
-def _get_cached_static_frame(is_bigpower: bool):
-    """Loads the pre-rendered 2400x2400 RGBA shop frame PNG once (5x faster than redrawing fonts/logos per angle)."""
+def _get_cached_static_frame(is_bigpower: bool, target_size: int = 2400):
+    """Loads the pre-rendered RGBA shop frame PNG once (caches both 2400px export & 1200px preview)."""
     fname = "bigpower_standard_frame.png" if is_bigpower else "megatool_standard_frame.png"
+    cache_key = (fname, int(target_size))
     with _STATIC_FRAME_LOCK:
-        if fname in _STATIC_FRAME_CACHE:
-            return _STATIC_FRAME_CACHE[fname]
-        fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "frames", fname)
-        if not os.path.exists(fpath):
-            fpath = os.path.join("app", "static", "frames", fname)
-        if os.path.exists(fpath):
-            try:
-                with Image.open(fpath) as im_f:
-                    rgba = im_f.convert("RGBA")
-                    if rgba.size == (2400, 2400):
-                        _STATIC_FRAME_CACHE[fname] = rgba
-                        return rgba
-            except Exception as e:
-                print(f"[image_service] static frame load warning ({fname}): {e}")
-        _STATIC_FRAME_CACHE[fname] = None
-        return None
+        if cache_key in _STATIC_FRAME_CACHE:
+            return _STATIC_FRAME_CACHE[cache_key]
+        base_key = (fname, 2400)
+        base_rgba = _STATIC_FRAME_CACHE.get(base_key)
+        if base_rgba is None and base_key not in _STATIC_FRAME_CACHE:
+            fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "frames", fname)
+            if not os.path.exists(fpath):
+                fpath = os.path.join("app", "static", "frames", fname)
+            if os.path.exists(fpath):
+                try:
+                    with Image.open(fpath) as im_f:
+                        rgba = im_f.convert("RGBA")
+                        if rgba.size == (2400, 2400):
+                            base_rgba = rgba
+                            _STATIC_FRAME_CACHE[base_key] = base_rgba
+                except Exception as e:
+                    print(f"[image_service] static frame load warning ({fname}): {e}")
+            if base_key not in _STATIC_FRAME_CACHE:
+                _STATIC_FRAME_CACHE[base_key] = None
+        if base_rgba is None:
+            _STATIC_FRAME_CACHE[cache_key] = None
+            return None
+        if int(target_size) == 2400:
+            return base_rgba
+        resized_frame = base_rgba.resize((int(target_size), int(target_size)), Image.Resampling.LANCZOS)
+        _STATIC_FRAME_CACHE[cache_key] = resized_frame
+        return resized_frame
 
 
 def _generate_standard_cover_impl(
@@ -1254,11 +1266,11 @@ def _generate_standard_cover_impl(
         except Exception:
             pass
 
-    # 4. Fast Path: Composite cached 2400x2400 RGBA shop frame overlay when using default MEGATOOL / BigPower badge
+    # 4. Fast Path: Composite cached RGBA shop frame overlay (both 2400px export & 1200px preview!)
     display_banner_text = badge_text if (badge_text and badge_text != 'ของแท้ 100%') else "มีสต็อกพร้อมส่งทันที"
     used_static_frame = False
-    if HD_S == 2 and (is_bigpower or is_mega) and display_banner_text == "มีสต็อกพร้อมส่งทันที":
-        static_frame = _get_cached_static_frame(is_bigpower=is_bigpower)
+    if (is_bigpower or is_mega) and display_banner_text == "มีสต็อกพร้อมส่งทันที":
+        static_frame = _get_cached_static_frame(is_bigpower=is_bigpower, target_size=canvas_size)
         if static_frame is not None:
             canvas.alpha_composite(static_frame)
             used_static_frame = True
@@ -1410,9 +1422,9 @@ def _generate_standard_cover_impl(
     if return_image:
         return canvas
 
-    # 7. Save atomically
+    # 7. Save atomically (fast lightweight q=84 for 1200px preview, Ultra-HD q=95 for 2400px export)
     final_img = canvas.convert('RGB')
-    _save_jpeg_atomic(final_img, output_path, quality=92 if HD_S == 1 else 95)
+    _save_jpeg_atomic(final_img, output_path, quality=84 if HD_S == 1 else 95)
     try:
         final_img.close()
         canvas.close()
