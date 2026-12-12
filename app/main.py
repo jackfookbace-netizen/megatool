@@ -1746,8 +1746,8 @@ def api_preview_cover(req: PreviewRequest, user: dict = Depends(require_auth)):
                 source_img_url = raw_imgs[0]
         except Exception as e_det:
             print(f"Preview source fallback lookup error ({req.sku}): {e_det}")
-    from app.image_service import AUTO_SPEC_TYPO_VER
-    typo_ver = f"_{AUTO_SPEC_TYPO_VER}" if tmpl_type == "auto_spec" else ""
+    from app.image_service import AUTO_SPEC_TYPO_VER, STANDARD_FRAME_LAYOUT_VER
+    typo_ver = f"_{AUTO_SPEC_TYPO_VER}" if tmpl_type == "auto_spec" else f"_{STANDARD_FRAME_LAYOUT_VER}"
     custom_str = f"{brand}_{req.custom_category}_{req.custom_hero_pills}_{req.custom_spec_cards}_{req.custom_trust_s1}_{req.custom_trust_s2}"
     url_hash = hashlib.md5(f"{source_img_url}_{shop_str}_{tmpl_type}{typo_ver}_{req.badge_text}_{req.custom_model}_{custom_str}".encode('utf-8')).hexdigest()[:8]
     safe_sku = _safe_sku_for_filename(req.sku)

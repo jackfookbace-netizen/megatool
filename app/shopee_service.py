@@ -390,7 +390,8 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
 
     # Raw KTW angle photos with per-image framing ON always receive the clean Standard shop template frame at 2400x2400 Ultra-HD.
     cur_tmpl_type = "standard"
-    url_hash = hashlib.md5(f"{raw_str}_{brand}_{badge_text}_{shop_name}_standard".encode('utf-8')).hexdigest()[:10]
+    from app.image_service import STANDARD_FRAME_LAYOUT_VER
+    url_hash = hashlib.md5(f"{raw_str}_{brand}_{badge_text}_{shop_name}_standard_{STANDARD_FRAME_LAYOUT_VER}".encode('utf-8')).hexdigest()[:10]
     filename = f"{sku}_{url_hash}.jpg"
     local_img_path = os.path.join("app/static/covers", filename)
     _record_gallery_angle(filename, sku, raw_str, True, brand, shop_name, badge_text)

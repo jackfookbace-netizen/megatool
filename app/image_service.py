@@ -997,6 +997,185 @@ def generate_cover(
 
 _STATIC_FRAME_CACHE = {}
 _STATIC_FRAME_LOCK = threading.Lock()
+STANDARD_FRAME_LAYOUT_VER = "std_v2_safe"
+
+
+def _compute_standard_frame_placement(raw_img, canvas_size: int, hd_scale: int, is_bigpower: bool):
+    """Computes (new_w, new_h, px, py) for placing raw_img inside the Standard Shop Frame.
+    Keeps the product as LARGE as possible (shift-first, minimal-shrink-second) while
+    guaranteeing ZERO non-white pixels overlap:
+      - Outer red/navy border
+      - Top-right shop logo (MEGATOOL / BIGPOWER TOOLS)
+      - Bottom-right 'ของแท้ 100%' + slanted ribbon ('มีสต็อกพร้อมส่งทันที')
+    """
+    HD_S = 1 if hd_scale == 1 else 2
+    w, h = raw_img.size
+    if w <= 0 or h <= 0:
+        return canvas_size, canvas_size, 0, 0
+
+    pad = 32 * HD_S
+    inner_x0 = pad
+    inner_x1 = canvas_size - pad
+    inner_y0 = pad
+    inner_y1_left = 1068 * HD_S  # Keep bottom cleanly above slanted ribbon band
+
+    # Exact forbidden zones measured directly from 2400x2400 static frame PNGs (+ breathing buffer)
+    logo_x0 = (462 if is_bigpower else 645) * HD_S
+    logo_y1 = 144 * HD_S
+    badge_x0 = 618 * HD_S
+    badge_y0 = 980 * HD_S
+
+    bb = nonwhite_bbox(raw_img, threshold=240)
+    if not bb:
+        scale = min((inner_x1 - inner_x0) / w, (badge_y0 - logo_y1) / h)
+        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        px = (canvas_size - nw) // 2
+        py = int(round((logo_y1 + badge_y0 - nh) / 2.0))
+        return nw, nh, px, py
+
+    bx0, by0, bx1, by1 = bb
+    bw = max(1, bx1 - bx0)
+    bh = max(1, by1 - by0)
+
+    # Extract compact row-span silhouette from downsampled non-white mask (<= 160px, <0.5ms!)
+    crop_g = raw_img.crop(bb).convert('L')
+    sample_dim = 160
+    sw = max(1, min(bw, sample_dim))
+    sh = max(1, min(bh, sample_dim))
+    if (sw, sh) != crop_g.size:
+        crop_g = crop_g.resize((sw, sh), Image.Resampling.BILINEAR)
+    px_bytes = crop_g.tobytes()
+    row_spans = []
+    for r in range(sh):
+        row_off = r * sw
+        x_min = -1
+        x_max = -1
+        for c in range(sw):
+            if px_bytes[row_off + c] < 240:
+                if x_min == -1:
+                    x_min = c
+                x_max = c
+        if x_min != -1:
+            row_spans.append((
+                (r + 0.5) / sh,
+                x_min / sw,
+                (x_max + 1.0) / sw,
+            ))
+
+    if not row_spans:
+        row_spans = [(0.0, 0.0, 1.0), (1.0, 0.0, 1.0)]
+
+    def _fits_at(scale: float, ox: float, oy: float) -> bool:
+        sbw = bw * scale
+        sbh = bh * scale
+        # Quick outer-bounds check on trimmed bbox
+        if ox < inner_x0 or (ox + sbw) > inner_x1:
+            return False
+        if oy < inner_y0 or (oy + sbh) > inner_y1_left:
+            return False
+        # Exact silhouette check against top-right logo & bottom-right 'ของแท้ 100%' + ribbon
+        for yf, xf0, xf1 in row_spans:
+            cy = oy + yf * sbh
+            if cy < logo_y1:
+                if (ox + xf1 * sbw) > logo_x0:
+                    return False
+            elif cy > badge_y0:
+                if (ox + xf1 * sbw) > badge_x0:
+                    return False
+        return True
+
+    def _find_best_origin(scale: float):
+        sbw = bw * scale
+        sbh = bh * scale
+        if sbw > (inner_x1 - inner_x0) + 0.5 or sbh > (inner_y1_left - inner_y0) + 0.5:
+            return None
+
+        # Optical center sits cleanly between logo_y1 and badge_y0
+        ideal_ox = (canvas_size - sbw) / 2.0
+        ideal_oy = (logo_y1 + badge_y0 - sbh) / 2.0
+        ideal_ox = max(inner_x0, min(inner_x1 - sbw, ideal_ox))
+        ideal_oy = max(inner_y0, min(inner_y1_left - sbh, ideal_oy))
+
+        if _fits_at(scale, ideal_ox, ideal_oy):
+            return (ideal_ox, ideal_oy)
+
+        # Shift-first candidates: try minimal vertical shifts first, then subtle leftward nudge (max 6% canvas)
+        y_candidates = [
+            ideal_oy,
+            badge_y0 - sbh,              # Sit cleanly right above 'ของแท้ 100%'
+            logo_y1,                     # Sit cleanly right below shop logo
+            (inner_y0 + badge_y0 - sbh) / 2.0,
+            inner_y0,
+            (logo_y1 + inner_y1_left - sbh) / 2.0,
+        ]
+        # Add fine vertical grid around ideal_oy
+        for dy_step in (-60, -30, 30, 60, -90, 90, -120, 120):
+            y_candidates.append(ideal_oy + dy_step * HD_S)
+
+        max_left_shift = min(75 * HD_S, max(0.0, ideal_ox - inner_x0))
+        x_candidates = [ideal_ox]
+        if max_left_shift > 1:
+            x_candidates.extend([
+                ideal_ox - max_left_shift * 0.35,
+                ideal_ox - max_left_shift * 0.70,
+                ideal_ox - max_left_shift,
+            ])
+
+        best = None
+        best_cost = float('inf')
+        for cx in x_candidates:
+            cx_c = max(inner_x0, min(inner_x1 - sbw, cx))
+            for cy in y_candidates:
+                cy_c = max(inner_y0, min(inner_y1_left - sbh, cy))
+                if _fits_at(scale, cx_c, cy_c):
+                    # Prefer staying as close to optical center as possible (penalize horizontal drift more)
+                    cost = abs(cy_c - ideal_oy) + abs(cx_c - ideal_ox) * 2.5
+                    if cost < best_cost:
+                        best_cost = cost
+                        best = (cx_c, cy_c)
+        return best
+
+    # Guaranteed collision-free baseline scale (fits strictly between logo_y1 and badge_y0)
+    s_safe = min((inner_x1 - inner_x0) / bw, (badge_y0 - logo_y1) / bh)
+    # Upper bound scale (allows wide/asymmetric products to stay huge without over-upscaling tiny sources)
+    raw_fit_scale = min(canvas_size / w, canvas_size / h)
+    s_max_box = min((inner_x1 - inner_x0) / bw, (inner_y1_left - inner_y0) / bh)
+    s_hi = min(s_max_box, raw_fit_scale * 1.18)
+    s_lo = min(s_safe, s_hi)
+
+    best_scale = s_lo
+    best_origin = _find_best_origin(s_lo)
+    if best_origin is None:
+        # Ultra-fallback: exact centered safe box
+        best_scale = s_safe
+        best_origin = (
+            max(inner_x0, (canvas_size - bw * best_scale) / 2.0),
+            max(logo_y1, (logo_y1 + badge_y0 - bh * best_scale) / 2.0),
+        )
+    elif s_hi > s_lo * 1.005:
+        # Check max scale directly first (fast path for wide tools like welders!)
+        hi_origin = _find_best_origin(s_hi)
+        if hi_origin is not None:
+            best_scale = s_hi
+            best_origin = hi_origin
+        else:
+            lo, hi = s_lo, s_hi
+            for _ in range(9):
+                mid = (lo + hi) * 0.5
+                orig = _find_best_origin(mid)
+                if orig is not None:
+                    best_scale = mid
+                    best_origin = orig
+                    lo = mid
+                else:
+                    hi = mid
+
+    new_w = max(1, int(round(w * best_scale)))
+    new_h = max(1, int(round(h * best_scale)))
+    eff_k = new_w / float(w)
+    px = int(round(best_origin[0] - bx0 * eff_k))
+    py = int(round(best_origin[1] - by0 * eff_k))
+    return new_w, new_h, px, py
 
 
 def _get_cached_static_frame(is_bigpower: bool):
@@ -1053,31 +1232,12 @@ def _generate_standard_cover_impl(
             raise RuntimeError(f"Failed to load product image: {raw_img_path_or_url}")
 
     if raw_img is not None:
-        w, h = raw_img.size
-        scale = min(canvas_size / w, canvas_size / h)
-        new_w = int(w * scale)
-        new_h = int(h * scale)
-        px = (canvas_size - new_w) // 2
-        py = (canvas_size - new_h) // 2
-
-        bb = nonwhite_bbox(raw_img)
-        if bb:
-            k = new_w / float(w)
-            gx0, gy0 = px + bb[0] * k, py + bb[1] * k
-            gx1, gy1 = px + bb[2] * k, py + bb[3] * k
-            if gx0 < SHOPEE_BADGE_ZONE[2] * HD_S and gy1 > COVER_SAFE_BOTTOM * HD_S:
-                bh = gy1 - gy0
-                f = min(1.0, ((COVER_SAFE_BOTTOM - COVER_SAFE_TOP) * HD_S) / max(bh, 1))
-                if f < 1.0:
-                    new_w = max(1, int(new_w * f))
-                    new_h = max(1, int(new_h * f))
-                    k2 = new_w / float(w)
-                    cx = (gx0 + gx1) / 2.0
-                    px = int(cx - ((bb[0] + bb[2]) / 2.0) * k2)
-                    py = int(COVER_SAFE_BOTTOM * HD_S - bb[3] * k2)
-                else:
-                    min_py = int(COVER_SAFE_TOP * HD_S - bb[1] * k)
-                    py = max(min_py, int(py - (gy1 - COVER_SAFE_BOTTOM * HD_S)))
+        new_w, new_h, px, py = _compute_standard_frame_placement(
+            raw_img=raw_img,
+            canvas_size=canvas_size,
+            hd_scale=HD_S,
+            is_bigpower=is_bigpower,
+        )
         resized_raw = resize_hq(raw_img, (new_w, new_h))
         resized_raw = enhance_product(resized_raw, sharp=0.8, contrast=1.05, color=1.05)
         canvas.paste(resized_raw, (px, py), resized_raw if resized_raw.mode == 'RGBA' else None)

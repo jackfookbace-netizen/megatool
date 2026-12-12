@@ -1296,4 +1296,39 @@ def test_cover_customizations_image_order_fallback_excluded_urls_and_no_legacy_s
             assert not listed_now[sku]["shopee_title"].startswith("[")
 
 
+def test_standard_frame_placement_never_overlaps_template_text_and_stays_large():
+    """Verify standard 2400x2400 frame placement keeps products BIG while guaranteeing
+    ZERO non-white pixels overlap MEGATOOL / BIGPOWER TOOLS header or 'ของแท้ 100%' footer."""
+    from PIL import ImageDraw
+
+    # Case 1: Full-bleed dark square macro photo (worst-case overlap)
+    im_full = Image.new("RGB", (1000, 1000), (35, 35, 40))
+    for is_bp in (False, True):
+        nw, nh, px, py = image_service._compute_standard_frame_placement(im_full, 2400, 2, is_bp)
+        assert nw >= 1600 and nh >= 1600, f"Full-bleed product shrunk too small: {nw}x{nh}"
+        assert py >= 276, f"Full-bleed overlaps top logo (py={py} < 276)"
+        assert py + nh <= 1985, f"Full-bleed overlaps 'ของแท้ 100%' (bottom={py + nh} > 1985)"
+
+    # Case 2: Wide machine with centered top handle (must stay HUGE, >= 85% frame width!)
+    im_wide = Image.new("RGB", (1000, 1000), (255, 255, 255))
+    d = ImageDraw.Draw(im_wide)
+    d.rectangle([60, 260, 940, 840], fill=(200, 205, 210))
+    d.rectangle([280, 110, 720, 260], fill=(40, 40, 45))
+    d.rectangle([750, 840, 840, 895], fill=(40, 40, 45))
+
+    for is_bp in (False, True):
+        nw, nh, px, py = image_service._compute_standard_frame_placement(im_wide, 2400, 2, is_bp)
+        # Actual rendered machine width is 0.88 * nw -> must be >= 1800px (75%+ of 2400px!)
+        assert nw * 0.88 >= 1800, f"Wide tool shrunk too much: nw={nw}"
+        # Render product-only mask on white canvas and verify 0 dark pixels in logo & footer zones
+        test_canvas = Image.new("RGB", (2400, 2400), (255, 255, 255))
+        test_canvas.paste(im_wide.resize((nw, nh)), (px, py))
+        logo_x0 = 954 if is_bp else 1330
+        logo_zone = test_canvas.crop((logo_x0, 80, 2340, 276))
+        footer_zone = test_canvas.crop((1273, 1985, 2340, 2340))
+        assert image_service.nonwhite_bbox(logo_zone, threshold=235) is None, f"Overlaps top logo (is_bp={is_bp})"
+        assert image_service.nonwhite_bbox(footer_zone, threshold=235) is None, f"Overlaps bottom footer (is_bp={is_bp})"
+
+
+
 

@@ -2357,7 +2357,9 @@
                         <div @click="openImageLightbox(getCanvasImageUrl())"
                              class="w-full max-w-[440px] aspect-square mx-auto bg-white border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center relative shadow-inner cursor-zoom-in group transition-colors hover:border-blue-400 hover:shadow-md"
                              title="คลิกเพื่อดูภาพขนาดใหญ่ (Ultra-HD 2400x2400px)">
-                            <img :src="getCanvasImageUrl()" @load="$event.target.dataset.retryCount = '0'" @error="onCoverLoadError($event)" class="w-full h-full object-contain" style="image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;">
+                            <img :src="getCanvasImageUrl()" @load="$event.target.dataset.retryCount = '0'" @error="onCoverLoadError($event)"
+                                 class="w-full h-full object-contain box-border"
+                                 :style="shouldShowInstantFrameOverlay() ? 'padding: 12% 3% 18.2% 3%; image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;' : 'image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;'">
                             
                             <!-- Instant 2400x2400 Official Pillow-Rendered MEGATOOL Frame PNG (0ms, 100% Exact Scale on all angles) -->
                             <img x-show="shouldShowInstantFrameOverlay()"
@@ -2460,7 +2462,9 @@
                                                     isImageExcluded(idx) ? 'opacity-30 grayscale border-rose-300 bg-rose-50/50' : ''
                                                 ]"
                                                 class="w-14 h-14 rounded-xl border-2 p-0.5 flex items-center justify-center transition-all cursor-pointer relative overflow-hidden">
-                                            <img :src="img" @error="onImageLoadError(idx, img)" class="w-full h-full object-contain pointer-events-none">
+                                            <img :src="img" @error="onImageLoadError(idx, img)"
+                                                 class="w-full h-full object-contain box-border pointer-events-none"
+                                                 :style="(!isImageUnframed(img) && !isCollageImage(img)) ? 'padding: 12% 3% 18.2% 3%;' : ''">
                                             <img x-show="!isImageUnframed(img) && !isCollageImage(img)"
                                                  :src="getShopFrameOverlayUrl()"
                                                  class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none">
@@ -3767,8 +3771,8 @@
                     <div class="relative flex items-center justify-center aspect-square bg-white"
                          :class="lightboxZoomed ? 'w-[1400px] h-[1400px] shrink-0' : 'h-[80vh] w-[80vh] max-w-[88vw] max-h-[88vw]'">
                         <img :src="lightboxImageUrl" 
-                             class="w-full h-full object-contain select-none"
-                             style="image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;"
+                             class="w-full h-full object-contain box-border select-none"
+                             :style="shouldShowLightboxFrameOverlay(lightboxImageUrl) ? 'padding: 12% 3% 18.2% 3%; image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;' : 'image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;'"
                              alt="รูปขยายขนาดใหญ่">
                         <img x-show="shouldShowLightboxFrameOverlay(lightboxImageUrl)"
                              :src="getShopFrameOverlayUrl()"
@@ -8827,7 +8831,9 @@ toggleListedSort(field) {
                     let url = targetUrl || this.renderedCoverUrl;
                     const curAngleImg = (this.activePreviewItem?.all_images?.[this.selectedImageIndex]) || this.activePreviewItem?.image;
                     
-                    if (!url && this.isRawAngleWithTemplate()) {
+                    const needsFramedRender = (!url && this.isRawAngleWithTemplate())
+                        || (url && this.shouldShowLightboxFrameOverlay(url) && this.isRawAngleWithTemplate());
+                    if (needsFramedRender) {
                         try {
                             const sku = this.activePreviewItem?.sku || this.activePreviewItem?.code;
                             const res = await fetch('/api/preview-cover', {
@@ -8839,6 +8845,7 @@ toggleListedSort(field) {
                                     brand: this.activePreviewItem.brand || this.activePreviewItem.manufacturer,
                                     badge_text: this.customBadgeText || 'มีสต็อกพร้อมส่งทันที',
                                     shop_name: this.shopName || 'MEGATOOL',
+                                    shop_id: this.activeShopId || 'shop_1',
                                     template_type: 'standard'
                                 })
                             });
