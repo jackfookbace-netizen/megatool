@@ -2068,6 +2068,7 @@ class ExportItem(BaseModel):
     shopee_url: Optional[str] = None
     group_id: Optional[str] = None
     group_parent_title: Optional[str] = None
+    group_tier_name: Optional[str] = None
 
 class ExportRequest(BaseModel):
     items: List[ExportItem]

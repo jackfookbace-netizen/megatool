@@ -1038,11 +1038,13 @@ def export_shopee_batch(
                 group_map[key] = {
                     'items': [],
                     'parent_title': it.get('group_parent_title') or (listed_lookup.get(sku, {}).get('group_parent_title')),
-                    'tier_name': variation_group_name or "รุ่นสินค้า"
+                    'tier_name': (it.get('group_tier_name') or variation_group_name or "รุ่นสินค้า").strip() or "รุ่นสินค้า"
                 }
             group_map[key]['items'].append(it)
             if not group_map[key]['parent_title'] and it.get('group_parent_title'):
                 group_map[key]['parent_title'] = it.get('group_parent_title')
+            if it.get('group_tier_name') and group_map[key]['tier_name'] in ("", "รุ่นสินค้า"):
+                group_map[key]['tier_name'] = str(it.get('group_tier_name')).strip()
 
         for key, g_info in group_map.items():
             g_items = g_info['items']

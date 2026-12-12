@@ -1387,5 +1387,154 @@ def test_standard_frame_placement_never_overlaps_template_text_and_stays_large(c
         f.unlink(missing_ok=True)
 
 
+def test_smart_mixed_manual_group_id_and_per_group_tier_name():
+    """Verify cart manual variation grouping via group_id + per-group group_tier_name in smart_mixed mode."""
+    fake_details = {
+        "S351-30496N": {
+            "code": "S351-30496N",
+            "sku": "S351-30496N",
+            "name": "30-496N-21-109 ตลับเมตร GLOBAL TAPE 5ม.",
+            "manufacturer": "STANLEY",
+            "price": {"value": 115},
+            "stock": {"stockLevel": 300},
+            "weight": 0.25,
+            "warrenty": "-",
+            "description": "ตลับเมตร 5 เมตร",
+        },
+        "S351-30456N": {
+            "code": "S351-30456N",
+            "sku": "S351-30456N",
+            "name": "30-456N-21-109 ตลับเมตร GLOBAL TAPE 8ม.",
+            "manufacturer": "STANLEY",
+            "price": {"value": 185},
+            "stock": {"stockLevel": 200},
+            "weight": 0.35,
+            "warrenty": "-",
+            "description": "ตลับเมตร 8 เมตร",
+        },
+        "Z052-0570": {
+            "code": "Z052-0570",
+            "sku": "Z052-0570",
+            "name": "ทำความสะอาดและเคลือบเงา STAINLESS STEEL",
+            "manufacturer": "3M",
+            "price": {"value": 219},
+            "stock": {"stockLevel": 500},
+            "weight": 0.6,
+            "warrenty": "-",
+            "description": "สเปรย์ทำความสะอาดสแตนเลส",
+        },
+    }
+    fake_images = {
+        "S351-30496N": ["https://shop.ktw.co.th/media/tape5m.jpg"],
+        "S351-30456N": ["https://shop.ktw.co.th/media/tape8m.jpg"],
+        "Z052-0570": ["https://shop.ktw.co.th/media/3m_ss.jpg"],
+    }
+
+    product_items = [
+        {
+            "sku": "S351-30496N",
+            "price": 229.0,
+            "group_id": "manual_grp_tapes",
+            "group_parent_title": "STANLEY ตลับเมตร GLOBAL TAPE 5ม. / 8ม. (สแตนเลย์) ของแท้ 100%",
+            "group_tier_name": "ความยาว",
+            "variation_name": "5 เมตร",
+            "use_template": False,
+            "selected_images": fake_images["S351-30496N"],
+        },
+        {
+            "sku": "S351-30456N",
+            "price": 326.0,
+            "group_id": "manual_grp_tapes",
+            "group_parent_title": "STANLEY ตลับเมตร GLOBAL TAPE 5ม. / 8ม. (สแตนเลย์) ของแท้ 100%",
+            "group_tier_name": "ความยาว",
+            "variation_name": "8 เมตร",
+            "use_template": False,
+            "selected_images": fake_images["S351-30456N"],
+        },
+        {
+            "sku": "Z052-0570",
+            "price": 374.0,
+            "shopee_title": "3M ทำความสะอาดและเคลือบเงา STAINLESS STEEL (3 เอ็ม) ของแท้ 100%",
+            "use_template": False,
+            "selected_images": fake_images["Z052-0570"],
+        },
+    ]
+
+    out_fname = "Test_Shopee_ManualGroup_Output.xlsx"
+    out_disk_path = None
+    try:
+        with patch.object(image_service, "fetch_image_safe", side_effect=lambda *a, **kw: _make_sample_pil_image((800, 800))), \
+             patch.object(ktw_service, "get_product_detail", side_effect=lambda s: fake_details.get(s)), \
+             patch.object(shopee_service, "get_product_detail", side_effect=lambda s: fake_details.get(s)), \
+             patch.object(shopee_service, "extract_product_images", side_effect=lambda d: fake_images.get(d.get("code"), [])), \
+             patch.object(shopee_service, "upload_to_cdn", side_effect=lambda p, **kw: f"https://iili.io/{Path(p).stem[:16]}.jpg"):
+            web_path = shopee_service.export_shopee_batch(
+                product_items=product_items,
+                output_filename=out_fname,
+                shop_name="MEGATOOL",
+                export_mode="smart_mixed",
+                include_comparison=False,
+                shop_id="shop_1",
+            )
+            assert web_path == f"/static/{out_fname}"
+            out_disk_path = os.path.join("app", web_path.lstrip("/"))
+            assert os.path.exists(out_disk_path)
+
+            with zipfile.ZipFile(out_disk_path, "r") as zf:
+                sheet2_xml = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+                assert "ns0:" not in sheet2_xml
+                root = ET.fromstring(sheet2_xml)
+                ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+                shared = []
+                if "xl/sharedStrings.xml" in zf.namelist():
+                    ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                    for si in ss_root.findall("s:si", ns):
+                        shared.append("".join(t.text or "" for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")))
+                rows = {}
+                for row_el in root.findall(".//s:sheetData/s:row", ns):
+                    r_num = int(row_el.attrib.get("r", "0"))
+                    rmap = {}
+                    for c_el in row_el.findall("s:c", ns):
+                        col = re.sub(r"\d+", "", c_el.attrib.get("r", ""))
+                        t_attr = c_el.attrib.get("t", "")
+                        v_el = c_el.find("s:v", ns)
+                        is_el = c_el.find("s:is", ns)
+                        if t_attr == "s" and v_el is not None:
+                            idx = int(v_el.text)
+                            val = shared[idx] if 0 <= idx < len(shared) else ""
+                        elif t_attr == "inlineStr" and is_el is not None:
+                            val = "".join(t.text or "" for t in is_el.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t"))
+                        elif v_el is not None:
+                            val = v_el.text
+                        else:
+                            val = ""
+                        rmap[col] = val
+                    rows[r_num] = rmap
+
+            data_rows = [rows[r] for r in sorted(rows.keys()) if r >= 7 and (rows[r].get("B") or rows[r].get("R") or rows[r].get("I"))]
+            assert len(data_rows) == 3
+
+            # First 2 rows belong to the merged variation group with custom tier name "ความยาว"
+            tape_rows = [r for r in data_rows if r.get("R") in ("S351-30496N", "S351-30456N")]
+            assert len(tape_rows) == 2
+            assert tape_rows[0].get("J") == tape_rows[1].get("J") and tape_rows[0].get("J"), "Grouped SKUs must share Integration No. (col J)"
+            assert tape_rows[0].get("K") == "ความยาว" and tape_rows[1].get("K") == "ความยาว"
+            assert {tape_rows[0].get("L"), tape_rows[1].get("L")} == {"5 เมตร", "8 เมตร"}
+            assert tape_rows[0].get("B") == "STANLEY ตลับเมตร GLOBAL TAPE 5ม. / 8ม. (สแตนเลย์) ของแท้ 100%"
+
+            # Third row remains an independent single listing
+            single_rows = [r for r in data_rows if (r.get("I") == "Z052-0570" or r.get("R") == "Z052-0570")]
+            assert len(single_rows) == 1
+            assert not single_rows[0].get("K"), "Single item must not have variation tier name"
+            assert not single_rows[0].get("L"), "Single item must not have variation option name"
+    finally:
+        if out_disk_path and os.path.exists(out_disk_path):
+            os.remove(out_disk_path)
+        for prefix in ("S351-30496N", "S351-30456N", "Z052-0570"):
+            for f in Path("app/static/covers").glob(f"*{prefix}*"):
+                f.unlink(missing_ok=True)
+
+
+
 
 

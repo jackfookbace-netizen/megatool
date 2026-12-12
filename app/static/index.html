@@ -3378,6 +3378,29 @@
                             </div>
                         </div>
 
+                        <!-- Manual Variation Grouping Action Bar (appears when 1+ single items are checked) -->
+                        <div x-show="cartGroupSelectSkus.length > 0"
+                             class="my-2 p-2.5 bg-indigo-50 border-2 border-indigo-300 rounded-xl flex flex-wrap items-center justify-between gap-2 shadow-xs shrink-0">
+                            <div class="flex items-center space-x-2 text-xs text-indigo-950 font-bold">
+                                <span class="px-2 py-0.5 rounded-lg bg-indigo-600 text-white font-mono text-[11px]" x-text="'เลือกแล้ว ' + cartGroupSelectSkus.length + ' รายการ'"></span>
+                                <span class="text-[11px] font-medium text-indigo-800" x-show="cartGroupSelectSkus.length < 2">ติ๊กเลือกสินค้าอีกอย่างน้อย 1 รายการเพื่อรวมรุ่น หรือกด "➕ เพิ่มเข้ากลุ่มนี้" บนกลุ่มที่มีอยู่</span>
+                                <span class="text-[11px] font-medium text-indigo-800" x-show="cartGroupSelectSkus.length >= 2">พร้อมรวมเป็น 1 รายการสินค้าแบบมีตัวเลือกบน Shopee</span>
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <button type="button"
+                                        @click="mergeSelectedCartItemsIntoGroup()"
+                                        :disabled="cartGroupSelectSkus.length < 2"
+                                        class="px-3 py-1.5 rounded-xl text-xs font-extrabold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs transition-all cursor-pointer inline-flex items-center space-x-1.5">
+                                    <span>🔗 รวมรุ่นเป็น 1 สินค้า Shopee</span>
+                                </button>
+                                <button type="button"
+                                        @click="cartGroupSelectSkus = []"
+                                        class="px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 transition-all cursor-pointer">
+                                    ✕ ยกเลิก
+                                </button>
+                            </div>
+                        </div>
+
                         <!-- Shopee Photo Sequence Hint Banner -->
                         <div x-show="(exportMode === 'variations' || (exportMode === 'smart_mixed' && hasAnyCartVariationGroup())) && selectedItems.length > 1" 
                              class="my-2.5 p-2 bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/70 rounded-xl text-xs text-amber-900 flex items-center space-x-2 shadow-2xs shrink-0 select-none">
@@ -3394,13 +3417,27 @@
                                 <div>
                                     <!-- ================= 1. SINGLE PRODUCT CARD ================= -->
                                     <template x-if="batch.type === 'single'">
-                                        <div class="p-3.5 sm:p-4 rounded-2xl border border-slate-200 bg-white hover:border-slate-300 shadow-2xs space-y-2.5 transition-all">
-                                            <!-- Top Bar: Single Badge & Remove -->
-                                            <div class="flex items-center justify-between pb-1.5 border-b border-slate-100">
-                                                <span class="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold">
-                                                    <span>📄</span>
-                                                    <span>สินค้าเดี่ยว (สร้าง 1 รายการบน Shopee)</span>
-                                                </span>
+                                        <div class="p-3.5 sm:p-4 rounded-2xl border shadow-2xs space-y-2.5 transition-all"
+                                             :class="cartGroupSelectSkus.includes(batch.item.sku) ? 'border-indigo-400 bg-indigo-50/30 ring-2 ring-indigo-200' : 'border-slate-200 bg-white hover:border-slate-300'">
+                                            <!-- Top Bar: Single Badge, Group Checkbox & Remove -->
+                                            <div class="flex items-center justify-between pb-1.5 border-b border-slate-100 gap-2">
+                                                <div class="flex items-center space-x-2 flex-wrap gap-y-1">
+                                                    <label x-show="selectedItems.length > 1"
+                                                           @click.stop
+                                                           title="ติ๊กเลือก 2 รายการขึ้นไปเพื่อรวมเป็นตัวเลือกใน 1 สินค้า Shopee"
+                                                           class="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-lg border text-[11px] font-bold cursor-pointer select-none transition-all"
+                                                           :class="cartGroupSelectSkus.includes(batch.item.sku) ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-indigo-50/80 text-indigo-700 border-indigo-200 hover:bg-indigo-100'">
+                                                        <input type="checkbox"
+                                                               :checked="cartGroupSelectSkus.includes(batch.item.sku)"
+                                                               @change="toggleCartGroupSelect(batch.item.sku)"
+                                                               class="w-3.5 h-3.5 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer">
+                                                        <span>🔗 เลือกรวมรุ่น</span>
+                                                    </label>
+                                                    <span class="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold">
+                                                        <span>📄</span>
+                                                        <span>สินค้าเดี่ยว (สร้าง 1 รายการบน Shopee)</span>
+                                                    </span>
+                                                </div>
                                                 <button @click="removeItemFromQueue(batch.item.sku)" :disabled="exporting || batchGeneratingAutoSpec || clearingEditedCovers" class="text-slate-300 hover:text-rose-600 disabled:opacity-30 p-1 rounded-lg hover:bg-rose-50 transition-all cursor-pointer" title="ลบออกจากตะกร้า">
                                                     <i data-lucide="trash-2" class="w-4 h-4"></i>
                                                 </button>
@@ -3531,6 +3568,23 @@
                                                                @input="updateGroupTierName(batch, $event.target.value)"
                                                                class="px-2 py-1 border border-indigo-200 rounded-lg bg-white text-slate-800 text-xs font-semibold outline-none focus:border-indigo-500 w-28 shadow-2xs">
                                                     </div>
+
+                                                    <!-- Add Selected Singles to This Group -->
+                                                    <button type="button"
+                                                            x-show="exportMode !== 'variations' && cartGroupSelectSkus.length > 0"
+                                                            @click.stop="addSelectedSinglesToCartGroup(batch)"
+                                                            class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-all cursor-pointer">
+                                                        <span x-text="'➕ เพิ่ม ' + cartGroupSelectSkus.length + ' ตัวเข้ากลุ่มนี้'"></span>
+                                                    </button>
+
+                                                    <!-- Ungroup Entire Batch -->
+                                                    <button type="button"
+                                                            x-show="exportMode !== 'variations'"
+                                                            @click.stop="ungroupCartBatch(batch)"
+                                                            title="ยกเลิกการรวมรุ่น แยกทุกตัวกลับเป็นสินค้าเดี่ยว"
+                                                            class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 shadow-2xs transition-all cursor-pointer">
+                                                        ✂️ แยกเดี่ยวทั้งหมด
+                                                    </button>
 
                                                     <!-- Accordion Toggle Button (Approach 4) -->
                                                     <button type="button" @click.stop="toggleCartGroupCollapse(batch.key)"
@@ -3686,7 +3740,15 @@
                                                                             </div>
                                                                         </template>
                                                                     </div>
-                                                                    <button @click="removeItemFromQueue(sub.item.sku)" :disabled="exporting || batchGeneratingAutoSpec || clearingEditedCovers" class="text-slate-300 hover:text-rose-600 disabled:opacity-30 p-1.5 rounded-lg hover:bg-rose-50 cursor-pointer" title="ลบรุ่นนี้ออกจากกลุ่ม">
+                                                                    <button type="button"
+                                                                            x-show="exportMode !== 'variations'"
+                                                                            @click="removeItemFromCartGroup(sub.item)"
+                                                                            :disabled="exporting || batchGeneratingAutoSpec || clearingEditedCovers"
+                                                                            class="text-[10px] font-bold text-slate-500 hover:text-indigo-700 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 px-2 py-1 rounded-lg transition-all cursor-pointer shrink-0"
+                                                                            title="แยกสินค้ารายการนี้ออกเป็นสินค้าเดี่ยว (ยังอยู่ในตะกร้า)">
+                                                                        ✂️ แยกเดี่ยว
+                                                                    </button>
+                                                                    <button @click="removeItemFromQueue(sub.item.sku)" :disabled="exporting || batchGeneratingAutoSpec || clearingEditedCovers" class="text-slate-300 hover:text-rose-600 disabled:opacity-30 p-1.5 rounded-lg hover:bg-rose-50 cursor-pointer" title="ลบรุ่นนี้ออกจากตะกร้า">
                                                                         <i data-lucide="trash-2" class="w-4 h-4"></i>
                                                                     </button>
                                                                 </div>
@@ -3855,6 +3917,7 @@
                 cartFullscreen: false,
                 cartCollapsedGroups: {},
                 cartSearchKeyword: '',
+                cartGroupSelectSkus: [],
                 showPreviewModal: false,
                 showImageLightbox: false,
                 lightboxImageUrl: null,
@@ -4807,6 +4870,7 @@
                     this.syncShopPricingParams();
                     localStorage.setItem('megatool_active_shop_id', shopId);
                     this.selectedListedSkus = [];
+                    this.cartGroupSelectSkus = [];
                     await Promise.all([
                         this.fetchListed(),
                         this.fetchDashboardStats(),
@@ -4857,6 +4921,7 @@
                         this.selectedListedSkus = this.getFilteredListedProducts().map(i => i.sku);
                     } else {
                         this.selectedListedSkus = [];
+                    this.cartGroupSelectSkus = [];
                     }
                 },
 
@@ -4981,6 +5046,7 @@
                             alert(`✅ สำเร็จ! Clone สินค้า ${data.cloned_count} รายการไปยัง "${targetName}" เรียบร้อยแล้ว${cartMsg}`);
                             this.showCloneModal = false;
                             this.selectedListedSkus = [];
+                    this.cartGroupSelectSkus = [];
                             await this.switchShop(this.cloneForm.to_shop_id);
                             if (openCartAfter) {
                                 this.openQueueModal();
@@ -5317,6 +5383,7 @@
                         }
                         localStorage.setItem(`megatool_listed_products_backup_${shopId}`, JSON.stringify(localBackup));
                         this.selectedListedSkus = [];
+                    this.cartGroupSelectSkus = [];
                         await this.fetchListed();
                         await this.fetchDashboardStats();
                         this.search();
@@ -6184,7 +6251,8 @@ toggleListedSort(field) {
                     for (const it of this.selectedItems) {
                         const url = this.normalizeShopeeUrl(this.getCartItemShopeeUrl(it));
                         const gid = (this.getCartItemGroupId(it) || '').trim();
-                        const isShared = (gid || (url && url !== 'https://shopee.co.th' && url !== 'http://shopee.co.th' && this.getCartItemSiblingCount(it) > 1));
+                        const sibCount = this.getCartItemSiblingCount(it);
+                        const isShared = sibCount > 1 && Boolean(gid || (url && url !== 'https://shopee.co.th' && url !== 'http://shopee.co.th'));
                         if (isShared) {
                             const key = gid ? `gid_${gid}` : `url_${url}`;
                             if (!groupKeys.has(key)) {
@@ -6265,7 +6333,7 @@ toggleListedSort(field) {
                                 key: key,
                                 brand: item.brand,
                                 parent_title: item.group_parent_title || (isGroup ? this.resolveShopeeSeoTitle(item, item.shopee_title) : ''),
-                                tier_name: 'รุ่นสินค้า',
+                                tier_name: item.group_tier_name || 'รุ่นสินค้า',
                                 items: []
                             });
                         }
@@ -6310,8 +6378,6 @@ toggleListedSort(field) {
                     for (const sub of (batch.items || [])) {
                         if (sub.item) {
                             sub.item.group_parent_title = newTitle;
-                            sub.item.shopee_title = newTitle;
-                            this.saveItemShopeeTitle(sub.item);
                         }
                     }
                     this.saveCartToStorage();
@@ -6320,15 +6386,145 @@ toggleListedSort(field) {
                 resetGroupParentTitle(batch) {
                     if (!batch || !batch.items || batch.items.length === 0) return;
                     const firstItem = batch.items[0].item;
-                    const rec = this.getRecommendedSeoTitle(firstItem);
+                    const rawBrand = firstItem.brand || '';
+                    const brand = (rawBrand.toUpperCase() === 'KTW' || rawBrand.toUpperCase() === 'OTHER') ? '' : rawBrand;
+                    const rec = this.buildShopeeSeoTitle(
+                        brand,
+                        firstItem.ktw_name || firstItem.name || firstItem.sku || '',
+                        firstItem.sku || '',
+                        true,
+                        firstItem.warrenty || firstItem.warranty || '',
+                        firstItem.description || ''
+                    );
                     this.updateGroupParentTitle(batch, rec);
                 },
 
                 updateGroupTierName(batch, newTier) {
                     if (!batch) return;
                     batch.tier_name = newTier;
-                    this.groupVariationTierName = newTier;
+                    if (this.exportMode === 'variations') {
+                        this.groupVariationTierName = newTier;
+                    }
+                    for (const sub of (batch.items || [])) {
+                        if (sub.item) {
+                            sub.item.group_tier_name = newTier;
+                        }
+                    }
                     this.saveCartToStorage();
+                },
+
+                toggleCartGroupSelect(sku) {
+                    if (!sku) return;
+                    const idx = this.cartGroupSelectSkus.indexOf(sku);
+                    if (idx >= 0) {
+                        this.cartGroupSelectSkus.splice(idx, 1);
+                    } else {
+                        this.cartGroupSelectSkus.push(sku);
+                    }
+                },
+
+                mergeSelectedCartItemsIntoGroup() {
+                    const skus = [...(this.cartGroupSelectSkus || [])];
+                    if (skus.length < 2) return;
+                    const targets = (this.selectedItems || []).filter(i => i && skus.includes(i.sku));
+                    if (targets.length < 2) {
+                        this.cartGroupSelectSkus = [];
+                        return;
+                    }
+                    const newGid = 'manual_grp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+                    const first = targets[0];
+                    const rawBrand = first.brand || '';
+                    const brand = (rawBrand.toUpperCase() === 'KTW' || rawBrand.toUpperCase() === 'OTHER') ? '' : rawBrand;
+                    const defaultGroupTitle = this.buildShopeeSeoTitle(
+                        brand,
+                        first.ktw_name || first.name || first.sku || '',
+                        first.sku || '',
+                        true,
+                        first.warrenty || first.warranty || '',
+                        first.description || ''
+                    );
+                    for (const it of targets) {
+                        it.group_id = newGid;
+                        it.group_parent_title = defaultGroupTitle;
+                        it.group_tier_name = it.group_tier_name || 'รุ่นสินค้า';
+                        if (!it.variation_name || !it.variation_name.trim()) {
+                            it.variation_name = this.autoCleanOptionName(it.ktw_name || it.name, it.sku, it.brand);
+                        }
+                    }
+                    if (this.exportMode === 'single') {
+                        this.exportMode = 'smart_mixed';
+                    }
+                    // Ensure newly created group starts expanded so user can edit title & option names immediately
+                    const newBatchKey = `gid_${newGid}`;
+                    if (this.collapsedCartGroups && this.collapsedCartGroups[newBatchKey]) {
+                        delete this.collapsedCartGroups[newBatchKey];
+                    }
+                    this.cartGroupSelectSkus = [];
+                    this.saveCartToStorage(true);
+                    this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
+                },
+
+                addSelectedSinglesToCartGroup(batch) {
+                    if (!batch || !batch.items || batch.items.length === 0) return;
+                    const skus = [...(this.cartGroupSelectSkus || [])];
+                    if (skus.length === 0) return;
+                    const head = batch.items[0].item;
+                    let gid = (this.getCartItemGroupId(head) || '').trim();
+                    if (!gid) {
+                        gid = 'manual_grp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+                        for (const sub of batch.items) {
+                            if (sub.item) sub.item.group_id = gid;
+                        }
+                    }
+                    const pTitle = batch.title || head.group_parent_title || head.shopee_title || '';
+                    const tName = batch.tier_name || head.group_tier_name || 'รุ่นสินค้า';
+                    const targets = (this.selectedItems || []).filter(i => i && skus.includes(i.sku));
+                    for (const it of targets) {
+                        it.group_id = gid;
+                        it.group_parent_title = pTitle;
+                        it.group_tier_name = tName;
+                        if (!it.variation_name || !it.variation_name.trim()) {
+                            it.variation_name = this.autoCleanOptionName(it.ktw_name || it.name, it.sku, it.brand);
+                        }
+                    }
+                    this.cartGroupSelectSkus = [];
+                    this.saveCartToStorage(true);
+                    this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
+                },
+
+                ungroupCartBatch(batch) {
+                    if (!batch || !batch.items) return;
+                    for (const sub of batch.items) {
+                        if (!sub.item) continue;
+                        // Use unique solo_ tag if item shares a shopee_url so smart_mixed won't auto-re-group it
+                        const hasUrl = Boolean(this.normalizeShopeeUrl(this.getCartItemShopeeUrl(sub.item)));
+                        sub.item.group_id = hasUrl ? `solo_${sub.item.sku}` : '';
+                        sub.item.group_parent_title = '';
+                        sub.item.group_tier_name = '';
+                    }
+                    this.saveCartToStorage(true);
+                    this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
+                },
+
+                removeItemFromCartGroup(item) {
+                    if (!item) return;
+                    const oldGid = (this.getCartItemGroupId(item) || '').trim();
+                    const hasUrl = Boolean(this.normalizeShopeeUrl(this.getCartItemShopeeUrl(item)));
+                    item.group_id = hasUrl ? `solo_${item.sku}` : '';
+                    item.group_parent_title = '';
+                    item.group_tier_name = '';
+                    // If only 1 sibling remains in the old manual group, cleanly release its group_id too
+                    if (oldGid) {
+                        const remaining = (this.selectedItems || []).filter(i => i && (this.getCartItemGroupId(i) || '').trim() === oldGid);
+                        if (remaining.length === 1) {
+                            const rHasUrl = Boolean(this.normalizeShopeeUrl(this.getCartItemShopeeUrl(remaining[0])));
+                            remaining[0].group_id = rHasUrl ? `solo_${remaining[0].sku}` : '';
+                            remaining[0].group_parent_title = '';
+                            remaining[0].group_tier_name = '';
+                        }
+                    }
+                    this.saveCartToStorage(true);
+                    this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
                 },
 
                 setGroupMainItem(batch, subIdx) {
@@ -6588,19 +6784,30 @@ toggleListedSort(field) {
                     const barM = name.match(/(\d+)\s*(?:bar|บาร์)/i);
                     const wattM = name.match(/(\d+)\s*(?:w|วัตต์)/i);
                     const inchM = name.match(/(\d+(?:\.\d+)?)\s*(?:นิ้ว|"|'')/);
+                    const meterM = name.match(/(\d+(?:\.\d+)?)\s*(?:เมตร|ม\.)/);
+                    const mmM = name.match(/(\d+(?:\.\d+)?)\s*(?:มม\.|mm\b)/i);
                     const strokeM = name.match(/([24]\s*จังหวะ)/);
 
                     if (barM) spec = `${barM[1]}บาร์`;
                     else if (wattM) spec = `${wattM[1]}W`;
                     else if (inchM) spec = `${inchM[1]}นิ้ว`;
+                    else if (meterM) spec = `${meterM[1]}ม.`;
+                    else if (mmM) spec = `${mmM[1]}มม.`;
                     else if (strokeM) spec = strokeM[1].replace(/\s+/g, '');
 
                     let candidate = '';
                     if (model && spec) {
                         candidate = `${model} (${spec})`;
                         if (candidate.length > 20) candidate = `${model}(${spec})`;
+                        if (candidate.length > 20) {
+                            const maxModelLen = Math.max(4, 20 - spec.length - 1);
+                            candidate = `${model.substring(0, maxModelLen)} ${spec}`;
+                        }
                     } else if (model) {
                         candidate = model;
+                    } else if (spec) {
+                        const cleanSku = (sku || '').includes('-') ? sku.split('-').pop() : sku;
+                        candidate = cleanSku ? `${cleanSku} (${spec})` : spec;
                     } else {
                         const cleanSku = (sku || '').includes('-') ? sku.split('-').pop() : sku;
                         candidate = cleanSku ? `รุ่น ${cleanSku}` : name;
@@ -7179,7 +7386,19 @@ toggleListedSort(field) {
                 },
 
                 async removeItemFromQueue(sku) {
+                    const removed = (this.selectedItems || []).find(i => i && i.sku === sku);
+                    const oldGid = removed ? (this.getCartItemGroupId(removed) || '').trim() : '';
                     this.selectedItems = this.selectedItems.filter(i => i.sku !== sku);
+                    this.cartGroupSelectSkus = (this.cartGroupSelectSkus || []).filter(s => s !== sku);
+                    if (oldGid) {
+                        const remaining = (this.selectedItems || []).filter(i => i && (this.getCartItemGroupId(i) || '').trim() === oldGid);
+                        if (remaining.length === 1) {
+                            const rHasUrl = Boolean(this.normalizeShopeeUrl(this.getCartItemShopeeUrl(remaining[0])));
+                            remaining[0].group_id = rHasUrl ? `solo_${remaining[0].sku}` : '';
+                            remaining[0].group_parent_title = '';
+                            remaining[0].group_tier_name = '';
+                        }
+                    }
                     this.syncParentTitleIfNeeded();
                     this.$nextTick(() => lucide.createIcons());
                     await this.saveCartToStorage(true);
@@ -7188,6 +7407,7 @@ toggleListedSort(field) {
                 async clearQueue() {
                     if (confirm('คุณต้องการล้างสินค้าทั้งหมดออกจากตะกร้าใช่หรือไม่?\n\n✅ ไม่ต้องห่วง: รูปปกที่แต่งไว้ สเปคปก ลำดับรูป และชื่อ SEO ที่แก้ไขไว้ทั้งหมดจะยังถูกเก็บติดไว้กับสินค้าแต่ละตัวบน Cloud ถาวร เมื่อหยิบสินค้าเดิมเข้าตะกร้าใหม่ระบบจะดึงกลับมาให้ทันทีครับ')) {
                         this.selectedItems = [];
+                        this.cartGroupSelectSkus = [];
                         this.groupParentTitle = '';
                         this.comparisonCardUrl = null;
                         await this.saveCartToStorage(true);
@@ -9418,7 +9638,8 @@ toggleListedSort(field) {
                                     custom_trust_s2: item.custom_trust_s2 || undefined,
                                     shopee_url: sUrl || undefined,
                                     group_id: gId || undefined,
-                                    group_parent_title: item.group_parent_title || undefined
+                                    group_parent_title: item.group_parent_title || undefined,
+                                    group_tier_name: item.group_tier_name || undefined
                                 };
                             }),
                             shop_id: this.activeShopId || 'shop_1',
