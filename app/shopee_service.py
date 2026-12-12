@@ -615,7 +615,7 @@ def export_shopee_batch(
         raw_desc = clean_html(detail.get('description', ''))
         price_obj = detail.get('price') if isinstance(detail.get('price'), dict) else {}
         cost_price = float(price_obj.get('value') or 0.0)
-        raw_warrenty = (detail.get('warrenty') or extract_warranty_from_detail(detail) or '').strip()
+        raw_warrenty = extract_warranty_from_detail(detail)
         
         if override_price and float(override_price) > 0:
             sale_price = round(float(override_price), 2)

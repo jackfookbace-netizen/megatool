@@ -364,15 +364,52 @@ def test_build_shopee_seo_title_real_brands_and_guards():
     assert "ประกันศูนย์ 2 ปี" in t_jasic
     assert len(t_jasic) <= 120
 
-    # 4. MAKITA, 3M, BOSCH
-    t_makita = seo_service.build_shopee_seo_title("MAKITA", "M0910B เครื่องเจียร 4 นิ้ว 540W", "M011-M0910B")
-    assert "(มากีต้า)" in t_makita and "M0910B" in t_makita and "ประกันศูนย์ 1 ปี" in t_makita
+    # 4. MAKITA, 3M, BOSCH — STRICT KTW-ONLY WARRANTY RULE!
+    # With explicit KTW warranty "1 ปี" -> includes "ประกันศูนย์ 1 ปี"
+    t_makita_war = seo_service.build_shopee_seo_title("MAKITA", "M0910B เครื่องเจียร 4 นิ้ว 540W", "M011-M0910B", warranty="1 ปี")
+    assert "(มากีต้า)" in t_makita_war and "M0910B" in t_makita_war and "ประกันศูนย์ 1 ปี" in t_makita_war
+
+    # Without KTW warranty (or "-") -> MUST NEVER fabricate "ประกัน" anywhere, uses "ของแท้ 100%"!
+    t_makita_nowar = seo_service.build_shopee_seo_title("MAKITA", "M0910B เครื่องเจียร 4 นิ้ว 540W", "M011-M0910B", warranty="-")
+    assert "ประกัน" not in t_makita_nowar and "ของแท้ 100%" in t_makita_nowar
+
+    # POLO SARC200 with KTW top-level warrenty='2 ปี' & HTML <br> in amp range
+    t_sarc = seo_service.build_recommended_seo_title_from_detail(
+        "P191-SARC200",
+        detail={
+            "code": "P191-SARC200",
+            "name": "SARC200 เครื่องเชื่อม(IGBT)",
+            "manufacturer": "POLO(WELDING)",
+            "warrenty": "2 ปี",
+            "description": "เครื่องเชื่อมอินเวิร์ทเตอร์ POLO รุ่น SARC200 กระแสไฟเชื่อม 10 - 160</br> แอมป์</br>",
+        },
+    )
+    assert "ประกันศูนย์ 2 ปี" in t_sarc
+    assert "ประกันศูนย์ 1 ปี" not in t_sarc
+    assert "10-160 แอมป์" in t_sarc
+
+    # POLO anchor bolts with KTW warrenty='-' MUST NEVER include 'ประกัน'
+    t_anchor = seo_service.build_recommended_seo_title_from_detail(
+        "P541-0020",
+        detail={
+            "code": "P541-0020",
+            "name": 'PL3/8*75 พุกเหล็ก 3/8" (70 PCS/BOX)',
+            "manufacturer": "POLO(FASTENER)",
+            "warrenty": "-",
+            "description": "พุกเหล็ก POLO รุ่น PL3/8*75 ขนาด 3/8 นิ้ว (70 ชิ้น/กล่อง)",
+        },
+    )
+    assert "ประกัน" not in t_anchor
+    assert "ของแท้ 100%" in t_anchor
+    assert image_service.clean_warranty("-") == ""
+    assert image_service.clean_warranty("") == ""
+    assert image_service.clean_warranty("2 ปี") == "ประกันศูนย์ 2 ปี"
 
     t_3m = seo_service.build_shopee_seo_title("3M", "Temflex 150 เทปพันสายไฟ สีดำ", "3M-T150")
-    assert ("(3 เอ็ม)" in t_3m or "(3เอ็ม)" in t_3m) and "ของแท้ 100%" in t_3m
+    assert ("(3 เอ็ม)" in t_3m or "(3เอ็ม)" in t_3m) and "ของแท้ 100%" in t_3m and "ประกัน" not in t_3m
 
     t_bosch = seo_service.build_shopee_seo_title("BOSCH", "GSB 13 RE สว่านกระแทกไฟฟ้า 600W", "B011-GSB13RE")
-    assert "(บ๊อช)" in t_bosch and len(t_bosch) <= 120
+    assert "(บ๊อช)" in t_bosch and "ประกัน" not in t_bosch and len(t_bosch) <= 120
 
     # 5. Accessory guard: drill bit must NOT add "สว่านไฟฟ้า"
     t_bit = seo_service.build_shopee_seo_title("NACHI", "ดอกสว่านเจาะเหล็ก 5 มม.", "N011-5MM")

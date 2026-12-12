@@ -3968,7 +3968,7 @@
                     fee_rate_pct: 28,
                     min_profit: 50,
                     title_prefix: '[{brand} แท้ 100%]',
-                    title_suffix: 'ของแท้มาตรฐานโรงงาน ประกันศูนย์',
+                    title_suffix: 'ของแท้ 100% พร้อมส่งจากไทย',
                     description: ''
                 },
                 activeShopId: localStorage.getItem('megatool_active_shop_id') || 'shop_1',
@@ -6785,14 +6785,14 @@ toggleListedSort(field) {
                     const thaiBrand = thaiMap[bKey] || '';
                     const thaiBrandTag = (thaiBrand && !clean.includes(thaiBrand)) ? `(${thaiBrand})` : '';
 
-                    const isConsumable = ['temflex', 'เทป', 'ดอกสว่าน', 'ใบตัด', 'ใบเจียร์', 'ใบเจียร', 'ใบเลื่อย', 'คีม', 'ประแจ', 'ลูกบล็อก', 'ไขควง', 'ตลับเมตร', 'ระดับน้ำ', 'สิ่ว', 'แปรงลวด', 'จารบี', 'จาระบี', 'สเปรย์', 'น้ำยา'].some(k => cleanLower.includes(k))
-                        || ['3M', 'IRWIN', 'MARATHON', 'NACHI', 'FORCE', 'TRANE', 'WD40'].includes(bKey);
-                    const cleanWar = (warranty || '').trim();
-                    let trustSuffix = 'ของแท้ ประกันศูนย์';
-                    if (isConsumable && !cleanWar) trustSuffix = 'ของแท้ 100%';
-                    else if (cleanWar && cleanWar !== '-') trustSuffix = cleanWar.startsWith('ประกัน') ? cleanWar : `ประกันศูนย์ ${cleanWar}`;
-                    else if (bKey.includes('JASIC')) trustSuffix = 'ประกันศูนย์ 2 ปี';
-                    else if (['MAKITA', 'MAKTEC', 'POLO', 'DONGCHENG', 'DEWALT', 'KARCHER', 'EBARA', 'INGCO', 'STANLEY', 'BOSCH'].some(x => bKey.includes(x))) trustSuffix = 'ประกันศูนย์ 1 ปี';
+                    // STRICT KTW-ONLY WARRANTY RULE:
+                    // Only show warranty text when KTW explicitly provides a real warranty (NEVER guess by brand!)
+                    const cleanWar = String(warranty || '').replace(/\s+/g, ' ').trim();
+                    const noWarTokens = ['', '-', '–', '—', 'ไม่มี', 'ไม่มีรับประกัน', 'ไม่มีประกัน', 'ไม่มีการรับประกัน', 'none', 'null', 'n/a', 'na', '0', '0 ปี', '0 เดือน', '0 วัน'];
+                    const hasRealWar = !noWarTokens.includes(cleanWar.toLowerCase());
+                    const trustSuffix = hasRealWar
+                        ? ((cleanWar.startsWith('ประกัน') || cleanWar.startsWith('รับประกัน')) ? cleanWar : `ประกันศูนย์ ${cleanWar}`)
+                        : 'ของแท้ 100%';
 
                     const modelPart = modelCode ? `รุ่น ${modelCode}` : '';
                     const lead = [brand, clean, modelPart].filter(Boolean);
@@ -6897,7 +6897,8 @@ toggleListedSort(field) {
                     const rawName = item.ktw_name || item.name || item.sku || '';
                     const brand = item.brand || item.manufacturer || '';
                     const desc = item.description || (this.coverKtwDetail && this.coverKtwDetail.sku === item.sku ? (this.coverKtwDetail.description || '') : '');
-                    return this.buildShopeeSeoTitle(brand, rawName, item.sku || '', false, item.warrenty || item.warranty || '', desc);
+                    const ktwWar = item.warrenty || item.warranty || (this.coverKtwDetail && this.coverKtwDetail.sku === item.sku ? (this.coverKtwDetail.warrenty || this.coverKtwDetail.warranty || '') : '');
+                    return this.buildShopeeSeoTitle(brand, rawName, item.sku || '', false, ktwWar, desc);
                 },
 
                 resolveShopeeSeoTitle(item, currentTitle) {

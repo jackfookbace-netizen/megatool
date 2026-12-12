@@ -702,7 +702,7 @@ def _generate_auto_spec_cover_impl(
     if custom_hero_pills and isinstance(custom_hero_pills, list) and len(custom_hero_pills) > 0:
         hero_pills = [str(p).strip() for p in custom_hero_pills if str(p).strip()][:2]
     else:
-        hero_pills = defaults.get("hero_pills", ["สินค้ารับประกันของแท้ 100%"])
+        hero_pills = defaults.get("hero_pills", ["สินค้าของแท้ 100%"])
 
     # 5. Trust Card lines (Customizable)
     trust_s1 = str(custom_trust_s1).strip() if (custom_trust_s1 and str(custom_trust_s1).strip()) else defaults.get("trust_s1", "จัดส่งด่วนจากไทย 100%")
@@ -2785,9 +2785,12 @@ def extract_model_label(name, sku, detail=None):
     return model_code, sub.strip('()[]')
 
 def clean_warranty(w):
+    """Formats official KTW warranty ONLY. Returns '' if KTW has no warranty ('-', 'ไม่มี', empty).
+    NEVER fabricates a warranty period."""
+    from app.seo_service import normalize_ktw_warranty
+    w = normalize_ktw_warranty(w)
     if not w:
-        return "ของแท้ 100% ประกันศูนย์"
-    w = str(w).strip()
+        return ""
     if 'motor' in w.lower() or 'มอเตอร์' in w:
         m = re.search(r'(\d+)\s*(?:ปี|year)', w, re.IGNORECASE)
         if m:
@@ -2795,7 +2798,7 @@ def clean_warranty(w):
         m = re.search(r'(\d+)\s*(?:เดือน|month)', w, re.IGNORECASE)
         if m:
             return f"ประกันมอเตอร์ {m.group(1)} เดือน"
-        return "ประกันมอเตอร์ 1 ปี"
+        return w[:24]
     m = re.search(r'(\d+)\s*(?:ปี|year)', w, re.IGNORECASE)
     if m:
         return f"ประกันศูนย์ {m.group(1)} ปี"
@@ -2804,7 +2807,7 @@ def clean_warranty(w):
         return f"ประกันศูนย์ {m.group(1)} เดือน"
     if len(w) <= 24:
         return w
-    return "ของแท้ 100% ประกันศูนย์"
+    return w[:24]
 
 def _clean_spec_label(raw_name):
     """Normalize SAP / KTW feature label into concise, natural Thai for spec cards."""
@@ -3239,9 +3242,10 @@ def extract_key_specs(detail):
             if re.search(r'Digital|ดิจิตอล', full_text, re.I): funcs.append('จอดิจิตอล')
             if funcs:
                 specs['ฟังก์ชันเสริม'] = ', '.join(funcs[:3])
-        m_war = re.search(r'รับประกัน(?:ศูนย์)?\s*(\d+\s*(?:ปี|เดือน))', f"{summary_text} {clean_desc}")
-        if m_war and 'การรับประกัน' not in specs:
-            specs['การรับประกัน'] = f"ประกันศูนย์ {m_war.group(1).strip()}"
+        from app.seo_service import extract_warranty_from_detail
+        ktw_war = extract_warranty_from_detail(detail)
+        if ktw_war and 'การรับประกัน' not in specs:
+            specs['การรับประกัน'] = ktw_war if ktw_war.startswith(('ประกัน', 'รับประกัน')) else f"ประกันศูนย์ {ktw_war}"
 
     # Hand tools (คีม, คีมล็อค, ประแจ, ลูกบล็อก) — match product name ONLY (not included hex-wrench accessories!)
     if any(k in prod_full_name for k in ['คีม', 'คีมล็อค', 'ประแจ', 'ลูกบล็อก']):
@@ -3771,9 +3775,9 @@ def get_auto_cover_defaults(sku, detail=None, shop_name="MEGATOOL"):
     if weight_pill:
         hero_pills.append(weight_pill)
     elif len(specs_dict) >= 1 and len(hero_pills) < 2:
-        hero_pills.append("รับประกันของแท้ 100%")
+        hero_pills.append("สินค้าของแท้ 100%")
     if not hero_pills:
-        hero_pills = ["สินค้ารับประกันของแท้ 100%"]
+        hero_pills = ["สินค้าของแท้ 100%"]
 
     # 5. Spec cards with STRICT BIDIRECTIONAL DEDUPLICATION
     # (Never duplicate weight from Pill 2, feature concepts from Pill 1, or same metric types across cards)
@@ -4293,10 +4297,12 @@ def generate_comparison_card(
 
     last_ry1 = tbl_top + thumb_row_h + (len(ordered_keys) * row_h)
     draw.rectangle([tbl_left + 2, last_ry1, tbl_right - 2, tbl_bottom - 2], fill=(241, 245, 249, 255))
-    draw.text((tbl_left + 25, last_ry1 + (row_h - 22) // 2), "• การรับประกันศูนย์", font=font_label, fill=(51, 65, 85, 255))
+    has_any_warranty = any(bool(m.get('warranty')) for m in processed_items)
+    row_footer_label = "• การรับประกันศูนย์" if has_any_warranty else "• มาตรฐานสินค้า"
+    draw.text((tbl_left + 25, last_ry1 + (row_h - 22) // 2), row_footer_label, font=font_label, fill=(51, 65, 85, 255))
     for idx, m in enumerate(processed_items):
         col_x = tbl_left + label_col_w + (idx * model_col_w)
-        w_text = m.get('warranty') or "ของแท้ 100% ประกันศูนย์"
+        w_text = (m.get('warranty') or "-") if has_any_warranty else "ของแท้ 100%"
         cur_w_font = font_val
         wb = cur_w_font.getbbox(w_text)
         ww = wb[2] - wb[0]
@@ -4306,7 +4312,7 @@ def generate_comparison_card(
             wb = cur_w_font.getbbox(w_text)
             ww = wb[2] - wb[0]
         wh = wb[3] - wb[1]
-        draw.text((col_x + (model_col_w - ww) // 2, last_ry1 + (row_h - wh) // 2 - 1), w_text, font=cur_w_font, fill=(16, 185, 129, 255))
+        draw.text((col_x + (model_col_w - ww) // 2, last_ry1 + (row_h - wh) // 2 - 1), w_text, font=cur_w_font, fill=(16, 185, 129, 255) if w_text != "-" else (148, 163, 184, 255))
 
     for idx in range(num_models):
         col_x = tbl_left + label_col_w + (idx * model_col_w)

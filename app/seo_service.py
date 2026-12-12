@@ -350,7 +350,9 @@ def _extract_specs_from_description(description: str, clean_lower: str) -> List[
     """Pulls high-search-volume numeric specs from KTW description when missing from title (like Shopee Mall POLO & A-TOOLS)."""
     if not description:
         return []
-    desc = str(description)
+    # Strip HTML tags (e.g. "10 - 160</br> แอมป์") to spaces so first headline spec matches cleanly
+    desc = re.sub(r"<[^>]+>", " ", str(description))
+    desc = re.sub(r"\s+", " ", desc).strip()
     specs: List[str] = []
 
     # 1. Welding current range (word-boundary guarded so POLO TIGER never matches 'tig'!)
@@ -399,23 +401,60 @@ def _extract_specs_from_description(description: str, clean_lower: str) -> List[
     return specs
 
 
+_NO_WARRANTY_TOKENS = frozenset({
+    "", "-", "–", "—", "ไม่มี", "ไม่มีรับประกัน", "ไม่มีประกัน",
+    "ไม่มีการรับประกัน", "none", "null", "n/a", "na", "0", "0 ปี", "0 เดือน", "0 วัน",
+})
+
+
+def normalize_ktw_warranty(raw_val) -> str:
+    """Normalizes a KTW warranty value; returns '' if absent or explicitly no-warranty ('-', 'ไม่มี', etc.)."""
+    if raw_val is None:
+        return ""
+    s = re.sub(r"\s+", " ", str(raw_val)).strip()
+    if s.lower() in _NO_WARRANTY_TOKENS:
+        return ""
+    return s
+
+
 def extract_warranty_from_detail(detail: dict) -> str:
-    """Extracts official warranty period from KTW product detail classifications or description."""
+    """Extracts official warranty period STRICTLY from KTW product detail.
+    Priority:
+      1. Authoritative KTW top-level field `warrenty` / `warranty` (if explicitly '-' or 'ไม่มี' -> returns '' immediately!)
+      2. KTW SAP `classifications` feature ('ประกัน' / 'warranty')
+      3. Only if both (1) and (2) are completely absent (NOT explicitly '-'), explicit warranty text in KTW description.
+    NEVER fabricates or guesses a warranty!"""
     if not isinstance(detail, dict):
         return ""
+
+    # 1. Authoritative KTW top-level warranty field (KTW API spells it 'warrenty')
+    for field_name in ("warrenty", "warranty"):
+        if field_name in detail and detail[field_name] is not None:
+            raw_field = re.sub(r"\s+", " ", str(detail[field_name])).strip()
+            if raw_field:
+                if raw_field.lower() in _NO_WARRANTY_TOKENS:
+                    # KTW explicitly states NO WARRANTY (e.g. warrenty: "-") -> strictly return ""!
+                    return ""
+                return raw_field
+
+    # 2. KTW classifications feature
     for cl in detail.get("classifications") or []:
         for feat in (cl.get("features") or []):
             fname = str(feat.get("name") or "")
             if "ประกัน" in fname or "warranty" in fname.lower():
                 vals = feat.get("featureValues") or []
-                if vals and vals[0].get("value"):
-                    v = str(vals[0]["value"]).strip()
-                    if v and v not in ("-", "ไม่มี", "none", "None"):
-                        return v
+                if vals and vals[0].get("value") is not None:
+                    raw_v = re.sub(r"\s+", " ", str(vals[0]["value"])).strip()
+                    if raw_v:
+                        if raw_v.lower() in _NO_WARRANTY_TOKENS:
+                            return ""
+                        return raw_v
+
+    # 3. Last fallback ONLY when KTW top-level warranty field wasn't provided at all
     desc = str(detail.get("description") or "") + " " + str(detail.get("summary") or "")
     m_w = re.search(r"รับประกัน\s*(?:ศูนย์)?\s*(\d+\s*(?:ปี|เดือน))", desc)
     if m_w:
-        return m_w.group(1).strip()
+        return normalize_ktw_warranty(m_w.group(1))
     return ""
 
 
@@ -484,30 +523,17 @@ def build_shopee_seo_title(brand: str, raw_name: str, sku: str = "", is_variatio
     thai_brand = get_brand_thai_name(brand)
     thai_brand_tag = f"({thai_brand})" if (thai_brand and thai_brand not in clean_name) else ""
 
-    is_handtool_or_consumable = (
-        any(t in clean_lower for t in CONSUMABLE_OR_HANDTOOL_TRIGGERS)
-        or (brand.upper() in ["3M", "IRWIN", "MARATHON", "NACHI", "FORCE", "TRANE", "WD40", "WD-40"])
-    )
-
-    clean_war = (warranty or "").strip()
-    if clean_war in ("-", "ไม่มี", "none", "None"):
-        clean_war = ""
-
-    if is_handtool_or_consumable and not clean_war:
-        trust_suffix = "ของแท้ 100%"
-    elif clean_war:
+    # STRICT KTW-ONLY WARRANTY RULE:
+    # Only include warranty text when KTW explicitly specifies a real warranty period.
+    # NEVER fabricate or guess warranty by brand when KTW has no warranty (or '-')!
+    clean_war = normalize_ktw_warranty(warranty)
+    if clean_war:
         if clean_war.startswith(("ประกัน", "รับประกัน")):
             trust_suffix = clean_war
         else:
             trust_suffix = f"ประกันศูนย์ {clean_war}"
     else:
-        b_up = brand.upper()
-        if "JASIC" in b_up:
-            trust_suffix = "ประกันศูนย์ 2 ปี"
-        elif any(x in b_up for x in ("MAKITA", "MAKTEC", "POLO", "DONG", "DEWALT", "KARCHER", "EBARA", "INGCO", "STANLEY", "BOSCH")):
-            trust_suffix = "ประกันศูนย์ 1 ปี"
-        else:
-            trust_suffix = "ของแท้ ประกันศูนย์"
+        trust_suffix = "ของแท้ 100%"
 
     # Assemble Shopee Mall + Top-Seller structure:
     #   [BRAND] [Product Type & Primary Specs] [รุ่น MODEL] [Extra Specs & Synonyms] [(Thai Brand)] [Warranty]

@@ -1485,12 +1485,13 @@ def api_get_recommended_seo_title(sku: str, is_variation_group: bool = Query(Fal
 def api_cover_spec_defaults(sku: str, shop_name: Optional[str] = "MEGATOOL", shop_id: Optional[str] = "shop_1", user: dict = Depends(require_auth)):
     try:
         from app.image_service import get_auto_cover_defaults
-        from app.seo_service import build_recommended_seo_title_from_detail
+        from app.seo_service import build_recommended_seo_title_from_detail, extract_warranty_from_detail
         det_live = get_product_detail(sku) or {}
         defaults = get_auto_cover_defaults(sku, detail=det_live, shop_name=shop_name or "MEGATOOL")
         saved_t = get_custom_shopee_title(sku, shop_id=shop_id or "shop_1")
         if saved_t:
             defaults["saved_shopee_title"] = saved_t
+        defaults["warrenty"] = extract_warranty_from_detail(det_live)
         defaults["recommended_seo_title"] = build_recommended_seo_title_from_detail(sku, detail=det_live)
         return defaults
     except Exception as e:
