@@ -688,11 +688,12 @@ def export_shopee_batch(
             return True
 
         cdn_results = {}
-        # Use 4 network workers so KTW downloads & CDN uploads overlap in parallel
-        # while PIL_RENDER_SEMAPHORE strictly serializes 2400x2400 Pillow renders (512MB RAM safe!).
+        # Cap to 2 workers on Render 512MB RAM so decoded KTW images + CDN upload buffers never trigger OOM!
+        # PIL_RENDER_SEMAPHORE strictly serializes 2400x2400 Pillow renders.
         done_imgs = 0
         total_imgs = len(raw_images)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+        export_img_workers = 2 if os.environ.get("RENDER") else 4
+        with concurrent.futures.ThreadPoolExecutor(max_workers=export_img_workers) as executor:
             future_to_idx = {
                 executor.submit(
                     _process_single_image, 
@@ -920,6 +921,8 @@ def export_shopee_batch(
                     from app.image_service import generate_comparison_card
                     generate_comparison_card(processed_items, comp_local, parent_title=final_parent_title, shop_name=shop_name)
                     uploaded_comp = upload_to_cdn(comp_local, max_retries=2, force=True, fast_fail=True)
+                    clear_image_caches()
+                    gc.collect()
                     if _is_valid_external_shopee_url(uploaded_comp):
                         if 'uguu.se' in uploaded_comp.lower():
                             uguu_url_count += 1

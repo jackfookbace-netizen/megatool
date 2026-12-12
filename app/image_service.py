@@ -29,12 +29,30 @@ _RAW_IMG_CACHE_LOCK = threading.Lock()
 _IMG_CACHE_MAX_ITEMS = 1 if os.environ.get("RENDER") else 2
 
 
-def clear_image_caches():
+def _trim_linux_heap():
+    """Returns freed glibc Pillow arenas back to the Linux kernel (prevents 512MB RSS ratchet on Render)."""
+    if os.name == "posix":
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
+def clear_image_caches(clear_static_frames: bool = False):
     """Thread-safe cleanup of PIL image caches to reclaim RAM after rendering."""
     with _HERO_CACHE_LOCK:
         _HERO_PRODUCT_CACHE.clear()
     with _RAW_IMG_CACHE_LOCK:
         _RAW_IMG_CACHE.clear()
+    if clear_static_frames or os.environ.get("RENDER"):
+        try:
+            with _STATIC_FRAME_LOCK:
+                _STATIC_FRAME_CACHE.clear()
+        except Exception:
+            pass
+    gc.collect()
+    _trim_linux_heap()
 
 
 @functools.lru_cache(maxsize=24)
@@ -279,17 +297,34 @@ def resize_hq(img, size):
 def enhance_product(img, sharp=1.0, contrast=1.07, color=1.08):
     """Studio-style enhancement on RGB channels only (alpha untouched):
     sharpen edges (unsharp mask), boost contrast and color so tools look rich and glossy.
-    Also anti-aliases the cut-out edge so the silhouette is smooth (no jagged steps)."""
-    img = img.convert('RGBA')
-    r, g, b, a = img.split()
-    rgb = Image.merge('RGB', (r, g, b))
-    rgb = ImageEnhance.Contrast(rgb).enhance(contrast)
-    rgb = ImageEnhance.Color(rgb).enhance(color)
-    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.2, percent=int(70 * sharp), threshold=4))
-    # soften only the alpha edge (0.6px) for a smooth, natural cut-out outline
-    a = a.filter(ImageFilter.GaussianBlur(0.5))
-    out = rgb.convert('RGBA')
-    out.putalpha(a)
+    Closes every intermediate Pillow buffer immediately so 2400px renders stay safe inside 512MB RAM."""
+    if img.mode == 'RGB':
+        c1 = ImageEnhance.Contrast(img).enhance(contrast)
+        c2 = ImageEnhance.Color(c1).enhance(color)
+        c1.close()
+        out_rgb = c2.filter(ImageFilter.UnsharpMask(radius=1.2, percent=int(70 * sharp), threshold=4))
+        c2.close()
+        return out_rgb
+
+    img_rgba = img if img.mode == 'RGBA' else img.convert('RGBA')
+    r, g, b, a = img_rgba.split()
+    if img_rgba is not img:
+        img_rgba.close()
+    rgb0 = Image.merge('RGB', (r, g, b))
+    r.close(); g.close(); b.close()
+    rgb1 = ImageEnhance.Contrast(rgb0).enhance(contrast)
+    rgb0.close()
+    rgb2 = ImageEnhance.Color(rgb1).enhance(color)
+    rgb1.close()
+    rgb3 = rgb2.filter(ImageFilter.UnsharpMask(radius=1.2, percent=int(70 * sharp), threshold=4))
+    rgb2.close()
+    # soften only the alpha edge (0.5px) for a smooth, natural cut-out outline
+    a_blur = a.filter(ImageFilter.GaussianBlur(0.5))
+    a.close()
+    out = rgb3.convert('RGBA')
+    rgb3.close()
+    out.putalpha(a_blur)
+    a_blur.close()
     return out
 
 
@@ -917,12 +952,17 @@ def _generate_auto_spec_cover_impl(
     draw_hq(canvas, trust_s2, trust_txt_x, trust_card_y + int(trust_card_h * 0.78), "bold", s2_sz, trust_s2_color)
 
     final_rgb = canvas.convert('RGB')
-    _save_jpeg_atomic(final_rgb, output_path, quality=95)
     try:
-        final_rgb.close()
         canvas.close()
     except Exception:
         pass
+    try:
+        _save_jpeg_atomic(final_rgb, output_path, quality=95)
+    finally:
+        try:
+            final_rgb.close()
+        except Exception:
+            pass
     gc.collect()
     return output_path
 
@@ -975,16 +1015,23 @@ def generate_cover(
             prefetched_raw = fetch_image_safe(raw_img_path_or_url)
             if prefetched_raw is None:
                 raise RuntimeError(f"Failed to load product image: {raw_img_path_or_url}")
-        with PIL_RENDER_SEMAPHORE:
-            return _generate_standard_cover_impl(
-                raw_img_path_or_url=raw_img_path_or_url,
-                output_path=output_path,
-                badge_text=badge_text,
-                shop_name=shop_name,
-                return_image=False,
-                hd_scale=hd_scale,
-                prefetched_raw=prefetched_raw,
-            )
+        try:
+            with PIL_RENDER_SEMAPHORE:
+                return _generate_standard_cover_impl(
+                    raw_img_path_or_url=raw_img_path_or_url,
+                    output_path=output_path,
+                    badge_text=badge_text,
+                    shop_name=shop_name,
+                    return_image=False,
+                    hd_scale=hd_scale,
+                    prefetched_raw=prefetched_raw,
+                )
+        finally:
+            if prefetched_raw is not None:
+                try:
+                    prefetched_raw.close()
+                except Exception:
+                    pass
     return _generate_standard_cover_impl(
         raw_img_path_or_url=raw_img_path_or_url,
         output_path=output_path,
@@ -1043,13 +1090,18 @@ def _compute_standard_frame_placement(raw_img, canvas_size: int, hd_scale: int, 
     bh = max(1, by1 - by0)
 
     # Extract compact row-span silhouette from downsampled non-white mask (<= 160px, <0.5ms!)
-    crop_g = raw_img.crop(bb).convert('L')
+    crop_tmp = raw_img.crop(bb)
+    crop_g = crop_tmp.convert('L')
+    crop_tmp.close()
     sample_dim = 160
     sw = max(1, min(bw, sample_dim))
     sh = max(1, min(bh, sample_dim))
     if (sw, sh) != crop_g.size:
-        crop_g = crop_g.resize((sw, sh), Image.Resampling.BILINEAR)
+        crop_small = crop_g.resize((sw, sh), Image.Resampling.BILINEAR)
+        crop_g.close()
+        crop_g = crop_small
     px_bytes = crop_g.tobytes()
+    crop_g.close()
     row_spans = []
     for r in range(sh):
         row_off = r * sw
@@ -1169,14 +1221,20 @@ def _compute_standard_frame_placement(raw_img, canvas_size: int, hd_scale: int, 
 
 
 def _get_cached_static_frame(is_bigpower: bool, target_size: int = 2400):
-    """Loads the pre-rendered RGBA shop frame PNG once (caches both 2400px export & 1200px preview)."""
+    """Loads the pre-rendered RGBA shop frame PNG (capped to 1 cached entry on Render 512MB RAM)."""
     fname = "bigpower_standard_frame.png" if is_bigpower else "megatool_standard_frame.png"
-    cache_key = (fname, int(target_size))
+    target_sz = int(target_size)
+    cache_key = (fname, target_sz)
+    on_render = bool(os.environ.get("RENDER"))
     with _STATIC_FRAME_LOCK:
         if cache_key in _STATIC_FRAME_CACHE:
             return _STATIC_FRAME_CACHE[cache_key]
+        if on_render:
+            # Keep at most 1 active frame in RAM (~23MB max instead of 58MB across 2 shops x 2 sizes)
+            _STATIC_FRAME_CACHE.clear()
         base_key = (fname, 2400)
         base_rgba = _STATIC_FRAME_CACHE.get(base_key)
+        loaded_fresh_base = False
         if base_rgba is None and base_key not in _STATIC_FRAME_CACHE:
             fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "frames", fname)
             if not os.path.exists(fpath):
@@ -1187,17 +1245,26 @@ def _get_cached_static_frame(is_bigpower: bool, target_size: int = 2400):
                         rgba = im_f.convert("RGBA")
                         if rgba.size == (2400, 2400):
                             base_rgba = rgba
-                            _STATIC_FRAME_CACHE[base_key] = base_rgba
+                            loaded_fresh_base = True
+                            if not on_render or target_sz == 2400:
+                                _STATIC_FRAME_CACHE[base_key] = base_rgba
+                        else:
+                            rgba.close()
                 except Exception as e:
                     print(f"[image_service] static frame load warning ({fname}): {e}")
-            if base_key not in _STATIC_FRAME_CACHE:
+            if not on_render and base_key not in _STATIC_FRAME_CACHE:
                 _STATIC_FRAME_CACHE[base_key] = None
         if base_rgba is None:
             _STATIC_FRAME_CACHE[cache_key] = None
             return None
-        if int(target_size) == 2400:
+        if target_sz == 2400:
             return base_rgba
-        resized_frame = base_rgba.resize((int(target_size), int(target_size)), Image.Resampling.LANCZOS)
+        resized_frame = base_rgba.resize((target_sz, target_sz), Image.Resampling.LANCZOS)
+        if on_render and loaded_fresh_base:
+            try:
+                base_rgba.close()
+            except Exception:
+                pass
         _STATIC_FRAME_CACHE[cache_key] = resized_frame
         return resized_frame
 
@@ -1256,13 +1323,25 @@ def _generate_standard_cover_impl(
             vis_src = raw_img
             dest_px, dest_py, dest_w, dest_h = px, py, new_w, new_h
         resized_raw = resize_hq(vis_src, (dest_w, dest_h))
-        resized_raw = enhance_product(resized_raw, sharp=0.8, contrast=1.05, color=1.05)
-        canvas.paste(resized_raw, (dest_px, dest_py), resized_raw if resized_raw.mode == 'RGBA' else None)
-        try:
+        if vis_src is not raw_img:
+            vis_src.close()
+        raw_img.close()
+        # Use lightweight RGB enhancement when photo is opaque (saves ~60% RAM & skips useless alpha blur on KTW JPEGs)
+        has_transparency = False
+        if resized_raw.mode == 'RGBA':
+            try:
+                has_transparency = resized_raw.getextrema()[3][0] < 255
+            except Exception:
+                has_transparency = True
+        if not has_transparency and resized_raw.mode != 'RGB':
+            rgb_src = resized_raw.convert('RGB')
             resized_raw.close()
-            if vis_src is not raw_img:
-                vis_src.close()
-            raw_img.close()
+            resized_raw = rgb_src
+        enhanced_raw = enhance_product(resized_raw, sharp=0.8, contrast=1.05, color=1.05)
+        resized_raw.close()
+        canvas.paste(enhanced_raw, (dest_px, dest_py), enhanced_raw if enhanced_raw.mode == 'RGBA' else None)
+        try:
+            enhanced_raw.close()
         except Exception:
             pass
 
@@ -1424,12 +1503,17 @@ def _generate_standard_cover_impl(
 
     # 7. Save atomically (fast lightweight q=84 for 1200px preview, Ultra-HD q=95 for 2400px export)
     final_img = canvas.convert('RGB')
-    _save_jpeg_atomic(final_img, output_path, quality=84 if HD_S == 1 else 95)
     try:
-        final_img.close()
         canvas.close()
     except Exception:
         pass
+    try:
+        _save_jpeg_atomic(final_img, output_path, quality=84 if HD_S == 1 else 95)
+    finally:
+        try:
+            final_img.close()
+        except Exception:
+            pass
     gc.collect()
     return output_path
 
@@ -1817,12 +1901,20 @@ def fetch_image_safe(url_or_path):
                 last_status = resp.status_code
                 if resp.status_code == 200 and len(resp.content) > 100:
                     with Image.open(io.BytesIO(resp.content)) as im_opened:
+                        # Cap oversized >2400px raw photos immediately so a single 4000x4000 photo can't spike 512MB RAM
+                        if max(im_opened.size) > 2400:
+                            im_opened.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
                         im_rgba = im_opened.convert('RGBA')
                     with _RAW_IMG_CACHE_LOCK:
                         _RAW_IMG_CACHE[cache_key] = im_rgba
                         _RAW_IMG_CACHE.move_to_end(cache_key)
                         while len(_RAW_IMG_CACHE) > _IMG_CACHE_MAX_ITEMS:
-                            _RAW_IMG_CACHE.popitem(last=False)
+                            _, evicted_im = _RAW_IMG_CACHE.popitem(last=False)
+                            if hasattr(evicted_im, "close"):
+                                try:
+                                    evicted_im.close()
+                                except Exception:
+                                    pass
                     return im_rgba.copy()
             except Exception as e:
                 last_err = e
@@ -4109,11 +4201,24 @@ def generate_comparison_card(
         
         thumb_im = None
         if img_url:
+            raw_im = None
             try:
                 raw_im = fetch_image_safe(img_url)
-                thumb_im = trim_white_space(raw_im)
+                trimmed = trim_white_space(raw_im)
+                if trimmed is raw_im:
+                    thumb_im = trimmed.copy()
+                else:
+                    thumb_im = trimmed
+                if max(thumb_im.size) > 420:
+                    thumb_im.thumbnail((420, 420), Image.Resampling.LANCZOS)
             except Exception as e:
                 print(f"Error fetching thumb for {sku}:", e)
+            finally:
+                if raw_im is not None:
+                    try:
+                        raw_im.close()
+                    except Exception:
+                        pass
 
         raw_name = item.get('name') or item.get('raw_name') or item.get('opt_name') or (detail.get('name') if detail else sku)
         model_code, model_sub = extract_model_label(raw_name, sku, detail=detail)
@@ -4325,14 +4430,33 @@ def generate_comparison_card(
     ft_w = ft_b[2] - ft_b[0]
     draw.text(((CANVAS_SIZE - ft_w) // 2, 1142), footer_text, font=font_footer, fill=(71, 85, 105, 255))
 
-    final_comp = canvas.convert('RGB')
-    if final_comp.size != (2400, 2400):
-        final_comp = final_comp.resize((2400, 2400), Image.Resampling.LANCZOS)
-    _save_jpeg_atomic(final_comp, output_path, quality=95)
-    try:
-        final_comp.close()
-        canvas.close()
-    except Exception:
-        pass
+    for m in processed_items:
+        t_im = m.get('thumb')
+        if t_im is not None and hasattr(t_im, 'close'):
+            try:
+                t_im.close()
+            except Exception:
+                pass
+            m['thumb'] = None
+
+    with PIL_RENDER_SEMAPHORE:
+        rgb_small = canvas.convert('RGB')
+        try:
+            canvas.close()
+        except Exception:
+            pass
+        if rgb_small.size != (2400, 2400):
+            final_comp = rgb_small.resize((2400, 2400), Image.Resampling.LANCZOS)
+            rgb_small.close()
+        else:
+            final_comp = rgb_small
+        try:
+            _save_jpeg_atomic(final_comp, output_path, quality=95)
+        finally:
+            try:
+                final_comp.close()
+            except Exception:
+                pass
     gc.collect()
+    _trim_linux_heap()
     return output_path
