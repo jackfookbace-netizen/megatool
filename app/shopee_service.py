@@ -195,8 +195,8 @@ def _persist_saved_cover_cdn_url(sku: str, fname: str, cdn_url: str):
 
 
 def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_name, use_template=True, template_type="standard", item_info=None):
-    # Fast path: if already a valid permanent Cloudflare iili.io CDN URL (never expired njU / onrender.com), return immediately!
-    if raw_img_url and 'iili.io' in str(raw_img_url) and _is_valid_external_shopee_url(raw_img_url):
+    # Fast path: if already a valid permanent external CDN URL (iili.io / pomf2.lain.la / pixhost.to), return immediately!
+    if raw_img_url and any(h in str(raw_img_url).lower() for h in ('iili.io/', 'pomf2.lain.la/f/', 'pixhost.to/images/')) and _is_valid_external_shopee_url(raw_img_url):
         return (img_idx, str(raw_img_url).strip())
 
     raw_str = str(raw_img_url or "").strip()
@@ -754,6 +754,10 @@ def export_shopee_batch(
             cdn_urls = [u for u in raw_images if _is_valid_external_shopee_url(u)]
         if not cdn_urls and ktw_default_imgs:
             cdn_urls = [u for u in ktw_default_imgs if _is_valid_external_shopee_url(u)][:9]
+
+        # Warn clearly if any Cover #1 could only use direct shop.ktw.co.th (Shopee's overseas crawler may fail to fetch KTW directly)
+        if cdn_urls and 'shop.ktw.co.th' in str(cdn_urls[0]).lower():
+            warnings_list.append(f"SKU {sku}: อัปโหลดรูปปกขึ้น CDN ภายนอกไม่สำเร็จทั้ง 3 ช่องทาง (ใช้ลิงก์ KTW สำรอง — หากรูปไม่ขึ้นบน Shopee กรุณากดส่งออก SKU นี้อีกครั้ง)")
 
         var_cover = cdn_urls[0] if cdn_urls else ""
 

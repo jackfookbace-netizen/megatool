@@ -2581,8 +2581,8 @@
                                             </template>
                                         </select>
                                     </div>
-                                    <span x-show="coverMode === 'original'" class="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded border border-emerald-200 flex items-center space-x-1">
-                                        <span>👑 ปก #1 = รูปต้นฉบับที่เลือกไว้</span>
+                                    <span x-show="!hasActiveCustomCover()" class="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded border border-emerald-200 flex items-center space-x-1">
+                                        <span>👑 ปก #1 = รูปแรก/รูปที่เลือกไว้</span>
                                     </span>
                                     <span x-show="coverMode === 'custom' && activeCustomCoverUrl" class="bg-amber-100 text-amber-800 text-[10px] font-bold px-2 py-0.5 rounded border border-amber-200 flex items-center space-x-1">
                                         <span>🎨 ปก #1 = รูปแต่ง Auto-Spec (แถวล่าง)</span>
@@ -7419,8 +7419,14 @@ toggleListedSort(field) {
                     return this.excludedImageIndices.includes(idx);
                 },
 
+                hasActiveCustomCover() {
+                    return this.coverMode === 'custom' && Boolean(this.activeCustomCoverUrl);
+                },
+
                 getEffectiveOriginalCoverUrl() {
-                    if (this.coverMode !== 'original') return null;
+                    // Only defer Cover #1 to the bottom custom gallery when a custom cover ACTUALLY exists!
+                    // Otherwise ALWAYS treat the 1st non-excluded product photo as Cover #1 automatically.
+                    if (this.hasActiveCustomCover()) return null;
                     const imgs = this.activePreviewItem?.all_images || [];
                     if (imgs.length === 0) return null;
                     if (this.originalCoverUrl) {
@@ -7434,7 +7440,7 @@ toggleListedSort(field) {
                 },
 
                 isOriginalCoverIdx(idx) {
-                    if (this.coverMode !== 'original') return false;
+                    if (this.hasActiveCustomCover()) return false;
                     const imgs = this.activePreviewItem?.all_images || [];
                     const eff = this.getEffectiveOriginalCoverUrl();
                     return Boolean(eff && imgs[idx] === eff && !this.isImageExcluded(idx));
@@ -7837,7 +7843,7 @@ toggleListedSort(field) {
                         this.customUseTemplate = true;
                         this.userManuallyTurnedOffTemplate = false;
                         const cartCover = cartItem && (cartItem.cdn_url || cartItem.selected_image);
-                        const isCustomCartCover = cartCover && (cartCover.includes('iili.io') || cartCover.includes('uguu.se') || cartCover.includes('/static/covers/') || cartCover.includes('_preview'));
+                        const isCustomCartCover = cartCover && (cartCover.includes('iili.io') || cartCover.includes('pomf2.lain.la') || cartCover.includes('pixhost.to') || cartCover.includes('/static/covers/') || cartCover.includes('_preview'));
                         if (isCustomCartCover) {
                             this.renderedCoverUrl = cartCover;
                             this.activeCustomCoverUrl = cartCover;
@@ -9517,10 +9523,11 @@ toggleListedSort(field) {
                         cdnUrl = null;
                     } else {
                         const activeCustomCover = this.activeCustomCoverUrl || this.renderedCoverUrl;
-                        coverImg = activeCustomCover || finalImgs[0];
+                        const effOrig = this.getEffectiveOriginalCoverUrl() || finalImgs[0];
+                        coverImg = activeCustomCover || effOrig;
                         orderedImgs = (activeCustomCover 
                             ? [activeCustomCover, ...includedImgs.filter(u => u !== activeCustomCover)]
-                            : [...finalImgs]).slice(0, 9);
+                            : [effOrig, ...finalImgs.filter(u => u !== effOrig)]).slice(0, 9);
                         itemUseTemplate = true;
                         cdnUrl = (activeCustomCover && activeCustomCover.startsWith('http')) ? activeCustomCover : null;
                     }

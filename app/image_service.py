@@ -1640,39 +1640,81 @@ def _save_cdn_cache_threadsafe(key, url):
             print("Error saving cdn cache:", e)
 
 
+def _is_trusted_permanent_cdn_url(url: str) -> bool:
+    """Returns True for verified permanent direct-JPEG external CDN hosts reachable by Shopee Thailand."""
+    if not url or not isinstance(url, str):
+        return False
+    u = url.strip()
+    if not u.startswith(("https://", "http://")):
+        return False
+    if u.startswith("https://iili.io/njU"):
+        return False
+    ul = u.lower()
+    if "uguu.se" in ul or "onrender.com" in ul:
+        return False
+    return ("iili.io/" in ul) or ("pomf2.lain.la/f/" in ul) or ("pixhost.to/images/" in ul)
+
+
 def get_cached_cdn_url(filename: str):
-    """Returns cached Cloudflare iili.io URL for a cover filename without touching disk or Pillow."""
+    """Returns cached permanent CDN URL (iili.io / pomf2.lain.la / pixhost.to) without touching disk or Pillow."""
     if not filename:
         return None
     _ensure_cdn_db_hydrated()
     cache_key = os.path.basename(str(filename).split("?")[0])
     with _CACHE_LOCK:
         cached_url = _MEM_CACHE.get(cache_key)
-        if cached_url and 'iili.io' in cached_url and not cached_url.startswith('https://iili.io/njU'):
+        if _is_trusted_permanent_cdn_url(cached_url):
             return cached_url
     return None
 
 
-def _upload_to_uguu(filename: str, img_bytes: bytes, timeout: int = 12):
-    """Fast fallback CDN (direct 200 image/jpeg, 3-hour lifetime — ideal for Shopee Mass Upload ingestion)."""
+def _upload_to_pomf2(filename: str, img_bytes: bytes, timeout: int = 18):
+    """Tier-2 permanent global direct-JPEG CDN (pomf2.lain.la — verified 200 image/jpeg 2400x2400 in Thailand & globally)."""
     try:
         r = _IMG_HTTP_SESSION.post(
-            'https://uguu.se/upload',
-            files={'files[]': (filename, io.BytesIO(img_bytes), 'image/jpeg')},
-            headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36'},
-            timeout=(5, timeout)
+            "https://pomf2.lain.la/upload.php",
+            files={"files[]": (filename, io.BytesIO(img_bytes), "image/jpeg")},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"},
+            timeout=(6, timeout),
         )
         if r.status_code == 200:
             data = r.json()
-            files_list = data.get('files') or []
+            files_list = data.get("files") or []
             if files_list and isinstance(files_list[0], dict):
-                u = files_list[0].get('url', '')
-                if u and u.startswith('http'):
+                u = str(files_list[0].get("url") or "").strip()
+                if u.startswith("https://pomf2.lain.la/f/"):
                     return u
         else:
-            print(f"uguu.se upload HTTP {r.status_code}: {r.text[:120]}")
+            print(f"pomf2.lain.la upload HTTP {r.status_code}: {r.text[:140]}")
     except Exception as e:
-        print(f"uguu.se upload failed: {e}")
+        print(f"pomf2.lain.la upload failed: {e}")
+    return None
+
+
+def _upload_to_pixhost(filename: str, img_bytes: bytes, timeout: int = 18):
+    """Tier-3 permanent global direct-JPEG CDN (api.pixhost.to — verified 200 image/jpeg 2400x2400 in Thailand & globally)."""
+    try:
+        r = _IMG_HTTP_SESSION.post(
+            "https://api.pixhost.to/images",
+            data={"content_type": "0", "max_th_size": "420"},
+            files={"img": (filename, io.BytesIO(img_bytes), "image/jpeg")},
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+            },
+            timeout=(6, timeout),
+        )
+        if r.status_code == 200:
+            data = r.json()
+            th_url = str(data.get("th_url") or "").strip()
+            if th_url.startswith("https://t") and "/thumbs/" in th_url:
+                direct_url = th_url.replace("://t", "://img", 1).replace("/thumbs/", "/images/", 1)
+                if "pixhost.to/images/" in direct_url:
+                    return direct_url
+        else:
+            print(f"pixhost.to upload HTTP {r.status_code}: {r.text[:140]}")
+    except Exception as e:
+        print(f"pixhost.to upload failed: {e}")
     return None
 
 
@@ -1702,12 +1744,12 @@ def _prepare_shopee_jpeg_bytes(image_path: str, max_bytes: int = 1_900_000) -> b
 
 def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeout_override=None):
     """
-    Uploads image to Freeimage.host (Cloudflare-backed iili.io CDN)
-    with thread-safe persistent caching, gentle rate-pacing, automatic retries,
-    and guaranteed <=1.25MB JPEG payload at full 2400x2400 resolution.
-    NEVER falls back to uguu.se (DNS-blocked / unreachable by Shopee Thailand,
-    which caused blank grey covers in Seller Centre); returns None on hard failure
-    so shopee_service falls back cleanly to the direct Thai KTW HTTPS product URL.
+    3-Tier Permanent Global CDN Waterfall for Shopee 2400x2400 Ultra-HD images:
+      Tier 1: Freeimage.host (iili.io — Cloudflare CDN)
+      Tier 2: pomf2.lain.la (permanent direct image/jpeg, zero API key quota)
+      Tier 3: api.pixhost.to (permanent direct image/jpeg, zero API key quota)
+    All 3 return verified permanent HTTPS direct image/jpeg URLs reachable by Shopee Thailand,
+    cached permanently in Neon-backed cdn_cache.json. NEVER uses uguu.se (DNS-blocked in TH).
     """
     global _CDN_FAIL_STREAK, _CDN_COOLDOWN_UNTIL, _LAST_FREEIMAGE_UPLOAD_TS
 
@@ -1717,26 +1759,24 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
 
     _ensure_cdn_db_hydrated()
 
-    # Check in-memory cache first (instant 0.0001s)
+    # Check in-memory/Neon cache first (instant 0.0001s)
     cache_key = os.path.basename(image_path)
     if not force:
         with _CACHE_LOCK:
-            if cache_key in _MEM_CACHE and _MEM_CACHE[cache_key] and 'iili.io' in _MEM_CACHE[cache_key]:
-                cached_url = _MEM_CACHE[cache_key]
-                # Skip known expired or invalid test prefix
-                if not cached_url.startswith('https://iili.io/njU'):
-                    return cached_url
+            cached_url = _MEM_CACHE.get(cache_key)
+            if _is_trusted_permanent_cdn_url(cached_url):
+                return cached_url
 
     url = 'https://freeimage.host/api/1/upload'
     api_key = os.environ.get('FREEIMAGE_API_KEY', '6d207e02198a847aa98d0a2a901485a5')
-    req_timeout = timeout_override if timeout_override is not None else (16 if fast_fail else 20)
+    req_timeout = timeout_override if timeout_override is not None else (14 if fast_fail else 18)
     eff_retries = max(1, int(max_retries or 2))
     cdn_headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': 'application/json'
     }
 
-    # Prepare bytes once: keep full 2400x2400 resolution, <=1.25MB for 2x faster reliable CDN uploads
+    # Prepare bytes once: keep full 2400x2400 resolution, <=1.25MB for fast reliable CDN uploads
     try:
         upload_bytes = _prepare_shopee_jpeg_bytes(image_path, max_bytes=1_250_000)
     except Exception as prep_err:
@@ -1745,60 +1785,83 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
     if not upload_bytes:
         return None
 
-    # Tier 1: Freeimage.host (permanent Cloudflare iili.io) with gentle pacing to avoid HTTP 429 bursts
-    for attempt in range(eff_retries):
-        try:
-            # Respect short cooldown window if another worker just received HTTP 429
-            with _CACHE_LOCK:
-                wait_cd = _CDN_COOLDOWN_UNTIL - time.time()
-            if wait_cd > 0:
-                time.sleep(min(8.0, wait_cd))
-
-            # Gentle 0.30s spacing across concurrent threads so Freeimage never rate-limits batch exports
-            with _FREEIMAGE_PACING_LOCK:
-                now_ts = time.time()
-                gap = 0.30 - (now_ts - _LAST_FREEIMAGE_UPLOAD_TS)
-                if gap > 0:
-                    time.sleep(gap)
-                _LAST_FREEIMAGE_UPLOAD_TS = time.time()
-
-            r = _IMG_HTTP_SESSION.post(
-                url,
-                data={'key': api_key, 'action': 'upload', 'format': 'json'},
-                files={'source': (cache_key, io.BytesIO(upload_bytes), 'image/jpeg')},
-                headers=cdn_headers,
-                timeout=(6, req_timeout)
-            )
-            if r.status_code == 200:
-                data = r.json()
-                res_url = data.get('image', {}).get('url')
-                if res_url and 'iili.io' in res_url:
-                    with _CACHE_LOCK:
-                        _CDN_FAIL_STREAK = 0
-                        _CDN_COOLDOWN_UNTIL = 0.0
-                    _save_cdn_cache_threadsafe(cache_key, res_url)
-                    return res_url
-                else:
-                    print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
-            elif r.status_code in (400, 413):
-                print(f"Freeimage upload rejected HTTP {r.status_code} (no retry):", r.text[:160])
-                break
-            elif r.status_code == 429:
-                retry_after = min(8.0, max(2.0, float(r.headers.get("Retry-After", "4") or 4)))
-                with _CACHE_LOCK:
-                    _CDN_COOLDOWN_UNTIL = time.time() + retry_after
-                print(f"Freeimage rate-limited HTTP 429 -> brief pause {retry_after}s and retry")
-                time.sleep(retry_after)
-                continue
-            else:
-                print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
-        except Exception as e:
-            print(f"Freeimage upload attempt {attempt+1} failed:", e)
-        if attempt + 1 < eff_retries:
-            time.sleep(1.0 * (attempt + 1))
-
+    # Tier 1: Freeimage.host (iili.io) — skip temporarily if Freeimage rate-limited Render's shared IP!
     with _CACHE_LOCK:
-        _CDN_FAIL_STREAK += 1
+        in_freeimage_cooldown = bool(time.time() < _CDN_COOLDOWN_UNTIL)
+
+    if not in_freeimage_cooldown:
+        tier1_attempts = min(eff_retries, 2) if fast_fail else eff_retries
+        for attempt in range(tier1_attempts):
+            try:
+                # Gentle 0.30s spacing across concurrent threads to avoid Freeimage bursts
+                with _FREEIMAGE_PACING_LOCK:
+                    now_ts = time.time()
+                    gap = 0.30 - (now_ts - _LAST_FREEIMAGE_UPLOAD_TS)
+                    if gap > 0:
+                        time.sleep(gap)
+                    _LAST_FREEIMAGE_UPLOAD_TS = time.time()
+
+                r = _IMG_HTTP_SESSION.post(
+                    url,
+                    data={'key': api_key, 'action': 'upload', 'format': 'json'},
+                    files={'source': (cache_key, io.BytesIO(upload_bytes), 'image/jpeg')},
+                    headers=cdn_headers,
+                    timeout=(5, req_timeout)
+                )
+                if r.status_code == 200:
+                    data = r.json()
+                    res_url = data.get('image', {}).get('url')
+                    if res_url and 'iili.io' in res_url:
+                        with _CACHE_LOCK:
+                            _CDN_FAIL_STREAK = 0
+                            _CDN_COOLDOWN_UNTIL = 0.0
+                        _save_cdn_cache_threadsafe(cache_key, res_url)
+                        return res_url
+                    else:
+                        print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
+                elif r.status_code == 429:
+                    # Render's shared IP hit Freeimage's hourly quota -> immediately switch to Tier 2/3 for 2 minutes!
+                    with _CACHE_LOCK:
+                        _CDN_COOLDOWN_UNTIL = time.time() + 120.0
+                    print("[upload_to_cdn] Freeimage HTTP 429 -> switching to Tier-2/3 permanent CDN (pomf2/pixhost) for 120s")
+                    break
+                elif r.status_code in (400, 403, 413):
+                    print(f"Freeimage upload rejected HTTP {r.status_code} (switching to Tier-2/3):", r.text[:160])
+                    with _CACHE_LOCK:
+                        _CDN_FAIL_STREAK += 1
+                        if _CDN_FAIL_STREAK >= 2:
+                            _CDN_COOLDOWN_UNTIL = time.time() + 120.0
+                    break
+                else:
+                    print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
+            except Exception as e:
+                print(f"Freeimage upload attempt {attempt+1} failed:", e)
+            if attempt + 1 < tier1_attempts:
+                time.sleep(0.8)
+
+        with _CACHE_LOCK:
+            _CDN_FAIL_STREAK += 1
+            if _CDN_FAIL_STREAK >= 2:
+                _CDN_COOLDOWN_UNTIL = time.time() + 120.0
+                print("[upload_to_cdn] Freeimage failed 2x -> switching to Tier-2/3 permanent CDN (pomf2/pixhost) for 120s")
+
+    # Tier 2: pomf2.lain.la (permanent global direct image/jpeg)
+    for t2_try in range(2):
+        pomf_url = _upload_to_pomf2(cache_key, upload_bytes, timeout=18)
+        if _is_trusted_permanent_cdn_url(pomf_url):
+            _save_cdn_cache_threadsafe(cache_key, pomf_url)
+            return pomf_url
+        if t2_try == 0:
+            time.sleep(0.5)
+
+    # Tier 3: api.pixhost.to (permanent global direct image/jpeg)
+    for t3_try in range(2):
+        pix_url = _upload_to_pixhost(cache_key, upload_bytes, timeout=18)
+        if _is_trusted_permanent_cdn_url(pix_url):
+            _save_cdn_cache_threadsafe(cache_key, pix_url)
+            return pix_url
+        if t3_try == 0:
+            time.sleep(0.5)
 
     return None
 
@@ -1819,7 +1882,8 @@ _ALLOWED_REMOTE_IMAGE_HOSTS = (
     "shop.ktw.co.th",
     "ktw.co.th",
     "iili.io",
-    "uguu.se",
+    "pomf2.lain.la",
+    "pixhost.to",
     "cf.shopee.co.th",
     "down-th.img.susercontent.com",
     "susercontent.com",

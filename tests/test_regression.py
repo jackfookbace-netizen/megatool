@@ -1595,6 +1595,46 @@ def test_export_never_emits_uguu_and_guarantees_first_image_cover_fallback():
             f.unlink(missing_ok=True)
 
 
+def test_upload_to_cdn_3tier_waterfall_on_freeimage_429(tmp_path):
+    """When Freeimage.host returns HTTP 429 on Render's shared IP, upload_to_cdn MUST immediately
+    fail over to Tier-2 (pomf2.lain.la) -> Tier-3 (pixhost.to) and cache the permanent CDN URL."""
+    img_path = tmp_path / "waterfall_test.jpg"
+    _make_sample_pil_image((400, 400)).save(img_path, "JPEG", quality=90)
+
+    class _FakeResp:
+        def __init__(self, status_code, text="", payload=None):
+            self.status_code = status_code
+            self.text = text
+            self.headers = {}
+            self._payload = payload or {}
+        def json(self):
+            return self._payload
+
+    # 1. Freeimage 429 -> Tier 2 pomf2.lain.la succeeds & gets cached
+    image_service._CDN_COOLDOWN_UNTIL = 0.0
+    image_service._CDN_FAIL_STREAK = 0
+    with patch.object(image_service._IMG_HTTP_SESSION, "post", return_value=_FakeResp(429, "Rate limit")), \
+         patch.object(image_service, "_upload_to_pomf2", return_value="https://pomf2.lain.la/f/mock1234.jpg") as m_pomf, \
+         patch.object(image_service, "_upload_to_pixhost", return_value=None):
+        u = image_service.upload_to_cdn(str(img_path), max_retries=2, force=True, fast_fail=True)
+        assert u == "https://pomf2.lain.la/f/mock1234.jpg"
+        assert m_pomf.called
+        assert image_service.get_cached_cdn_url("waterfall_test.jpg") == "https://pomf2.lain.la/f/mock1234.jpg"
+
+    # 2. Both Freeimage & pomf2 fail -> Tier 3 pixhost.to succeeds & gets cached
+    img_path2 = tmp_path / "waterfall_test2.jpg"
+    _make_sample_pil_image((400, 400)).save(img_path2, "JPEG", quality=90)
+    with patch.object(image_service._IMG_HTTP_SESSION, "post", return_value=_FakeResp(429, "Rate limit")), \
+         patch.object(image_service, "_upload_to_pomf2", return_value=None), \
+         patch.object(image_service, "_upload_to_pixhost", return_value="https://img3.pixhost.to/images/7859/mock5678.jpg") as m_pix:
+        u2 = image_service.upload_to_cdn(str(img_path2), max_retries=2, force=True, fast_fail=True)
+        assert u2 == "https://img3.pixhost.to/images/7859/mock5678.jpg"
+        assert m_pix.called
+        assert image_service.get_cached_cdn_url("waterfall_test2.jpg") == "https://img3.pixhost.to/images/7859/mock5678.jpg"
+    image_service._CDN_COOLDOWN_UNTIL = 0.0
+    image_service._CDN_FAIL_STREAK = 0
+
+
 
 
 
