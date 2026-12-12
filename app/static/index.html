@@ -9618,16 +9618,23 @@ toggleListedSort(field) {
                             items: this.selectedItems.map(item => {
                                 const sUrl = this.getCartItemShopeeUrl(item);
                                 const gId = this.getCartItemGroupId(item);
+                                const cleanCdn = (item.cdn_url && !String(item.cdn_url).toLowerCase().includes('uguu.se')) ? item.cdn_url : '';
+                                const fallbackFirstImg = (Array.isArray(item.all_images) && item.all_images.length > 0) ? item.all_images[0] : '';
+                                const effCover = cleanCdn || item.selected_image || item.image || fallbackFirstImg || undefined;
+                                const rawSelList = (Array.isArray(item.selected_images) && item.selected_images.length > 0)
+                                    ? item.selected_images.filter(u => u && !String(u).toLowerCase().includes('uguu.se'))
+                                    : (Array.isArray(item.all_images) && item.all_images.length > 0 ? [...item.all_images] : []);
+                                const effSelImages = rawSelList.length > 0
+                                    ? rawSelList.map((u, idx) => (idx === 0 && cleanCdn) ? cleanCdn : u)
+                                    : (effCover ? [effCover] : undefined);
                                 return {
                                     sku: item.sku,
                                     price: item.price,
                                     badge: item.badge || this.customBadgeText,
                                     variation_name: item.variation_name || item.name,
                                     shopee_title: item.shopee_title || undefined,
-                                    selected_image: item.cdn_url || item.selected_image || item.image,
-                                    selected_images: (item.selected_images && item.selected_images.length > 0)
-                                        ? item.selected_images.map((u, idx) => (idx === 0 && item.cdn_url) ? item.cdn_url : u)
-                                        : ((item.cdn_url || item.selected_image) ? [item.cdn_url || item.selected_image] : undefined),
+                                    selected_image: effCover,
+                                    selected_images: effSelImages,
                                     use_template: item.use_template !== false,
                                     template_type: item.template_type || 'auto_spec',
                                     unframed_images: item.unframed_images || [],

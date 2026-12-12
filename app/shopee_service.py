@@ -37,7 +37,7 @@ def _is_valid_external_shopee_url(url) -> bool:
     if not u.startswith(('http://', 'https://')):
         return False
     u_low = u.lower()
-    if any(bad in u_low for bad in ('onrender.com', 'localhost', '127.0.0.1', '0.0.0.0', '/static/covers/')):
+    if any(bad in u_low for bad in ('onrender.com', 'localhost', '127.0.0.1', '0.0.0.0', '/static/covers/', 'uguu.se')):
         return False
     if u.startswith('https://iili.io/njU'):
         return False
@@ -339,7 +339,8 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
                     print(f"Export cover self-heal failed for {sku}/{fname}:", heal_err)
 
             if os.path.exists(local_raw_path) and os.path.getsize(local_raw_path) > 5000:
-                uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=2, fast_fail=True)
+                cdn_retries = 3 if img_idx == 0 else 2
+                uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=cdn_retries, fast_fail=True)
                 if _is_valid_external_shopee_url(uploaded_cdn):
                     if not is_collage_or_comp:
                         _persist_saved_cover_cdn_url(sku, fname, uploaded_cdn)
@@ -375,9 +376,10 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
                 finally:
                     im.close()
 
-            # Tier 1: External CDN (iili.io -> uguu.se)
+            # Tier 1: External permanent Cloudflare CDN (iili.io)
             if os.path.exists(local_raw_path):
-                uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=1, fast_fail=True)
+                cdn_retries = 3 if img_idx == 0 else 2
+                uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=cdn_retries, fast_fail=True)
                 if _is_valid_external_shopee_url(uploaded_cdn):
                     return (img_idx, uploaded_cdn)
         except Exception as e:
@@ -414,8 +416,9 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
                 template_type=cur_tmpl_type,
                 hd_scale=2
             )
-        # Tier 1: External CDN (Freeimage iili.io -> uguu.se)
-        uploaded_cdn = upload_to_cdn(local_img_path, max_retries=1, fast_fail=True)
+        # Tier 1: External permanent Cloudflare CDN (Freeimage iili.io — higher retries for Cover #1!)
+        cdn_retries = 3 if img_idx == 0 else 2
+        uploaded_cdn = upload_to_cdn(local_img_path, max_retries=cdn_retries, fast_fail=True)
         if _is_valid_external_shopee_url(uploaded_cdn):
             return (img_idx, uploaded_cdn)
     except Exception as e:
@@ -660,17 +663,23 @@ def export_shopee_batch(
             except (TypeError, ValueError):
                 weight_kg = 1.0
 
+        ktw_default_imgs = extract_product_images(detail)
         custom_images = item_info.get('selected_images')
         if custom_images and isinstance(custom_images, list) and len(custom_images) > 0:
-            raw_images = [u for u in custom_images if u]
+            raw_images = [u for u in custom_images if u and 'uguu.se' not in str(u).lower()]
         else:
-            raw_images = extract_product_images(detail)
+            raw_images = list(ktw_default_imgs)
 
         selected_cover = item_info.get('selected_image')
+        if selected_cover and 'uguu.se' in str(selected_cover).lower():
+            selected_cover = None
         if selected_cover:
             if selected_cover in raw_images:
                 raw_images.remove(selected_cover)
             raw_images.insert(0, selected_cover)
+        # Always guarantee the 1st product photo is selected as Cover #1 if user didn't pick/customize one
+        if not raw_images and ktw_default_imgs:
+            raw_images = list(ktw_default_imgs)
         raw_images = raw_images[:9]
 
         use_template = bool(item_info.get('use_template', True))
@@ -730,9 +739,21 @@ def export_shopee_batch(
         clear_image_caches()
         gc.collect()
 
+        # Guarantee Cover #1 (index 0) is NEVER missing — fallback to 1st valid external product image!
+        if 0 not in cdn_results:
+            fallback_cover = None
+            if raw_images and _is_valid_external_shopee_url(raw_images[0]):
+                fallback_cover = raw_images[0]
+            elif ktw_default_imgs:
+                fallback_cover = next((u for u in ktw_default_imgs if _is_valid_external_shopee_url(u)), None)
+            if fallback_cover:
+                cdn_results[0] = fallback_cover
+
         cdn_urls = [cdn_results[i] for i in range(len(raw_images)) if i in cdn_results]
         if not cdn_urls and raw_images:
             cdn_urls = [u for u in raw_images if _is_valid_external_shopee_url(u)]
+        if not cdn_urls and ktw_default_imgs:
+            cdn_urls = [u for u in ktw_default_imgs if _is_valid_external_shopee_url(u)][:9]
 
         var_cover = cdn_urls[0] if cdn_urls else ""
 

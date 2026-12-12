@@ -1525,6 +1525,8 @@ _MEM_CACHE = {}
 _CDN_DB_HYDRATED = False
 _CDN_FAIL_STREAK = 0
 _CDN_COOLDOWN_UNTIL = 0.0
+_FREEIMAGE_PACING_LOCK = threading.Lock()
+_LAST_FREEIMAGE_UPLOAD_TS = 0.0
 
 
 def _init_cdn_cache():
@@ -1701,12 +1703,13 @@ def _prepare_shopee_jpeg_bytes(image_path: str, max_bytes: int = 1_900_000) -> b
 def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeout_override=None):
     """
     Uploads image to Freeimage.host (Cloudflare-backed iili.io CDN)
-    with thread-safe persistent caching, automatic retries, batch circuit breaker,
-    guaranteed <=1.9MB JPEG payload at full 2400x2400 resolution,
-    and automatic fallback to uguu.se CDN during batch Shopee exports so Shopee
-    ALWAYS gets a fast, global external image URL (never ephemeral Render disk!).
+    with thread-safe persistent caching, gentle rate-pacing, automatic retries,
+    and guaranteed <=1.25MB JPEG payload at full 2400x2400 resolution.
+    NEVER falls back to uguu.se (DNS-blocked / unreachable by Shopee Thailand,
+    which caused blank grey covers in Seller Centre); returns None on hard failure
+    so shopee_service falls back cleanly to the direct Thai KTW HTTPS product URL.
     """
-    global _CDN_FAIL_STREAK, _CDN_COOLDOWN_UNTIL
+    global _CDN_FAIL_STREAK, _CDN_COOLDOWN_UNTIL, _LAST_FREEIMAGE_UPLOAD_TS
 
     if not os.path.exists(image_path):
         print(f"upload_to_cdn: File not found: {image_path}")
@@ -1726,74 +1729,76 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
 
     url = 'https://freeimage.host/api/1/upload'
     api_key = os.environ.get('FREEIMAGE_API_KEY', '6d207e02198a847aa98d0a2a901485a5')
-    req_timeout = timeout_override if timeout_override is not None else (8 if fast_fail else 16)
+    req_timeout = timeout_override if timeout_override is not None else (16 if fast_fail else 20)
+    eff_retries = max(1, int(max_retries or 2))
     cdn_headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': 'application/json'
     }
 
-    # Prepare bytes once: keep full 2400x2400 resolution, strictly under Shopee's 2.0 MB ceiling
+    # Prepare bytes once: keep full 2400x2400 resolution, <=1.25MB for 2x faster reliable CDN uploads
     try:
-        upload_bytes = _prepare_shopee_jpeg_bytes(image_path, max_bytes=1_900_000)
+        upload_bytes = _prepare_shopee_jpeg_bytes(image_path, max_bytes=1_250_000)
     except Exception as prep_err:
         print(f"upload_to_cdn: failed preparing bytes for {image_path}: {prep_err}")
         return None
     if not upload_bytes:
         return None
 
-    # Tier 1: Freeimage.host (permanent Cloudflare iili.io) — skip if in batch cooldown
-    with _CACHE_LOCK:
-        in_cooldown = bool(fast_fail and time.time() < _CDN_COOLDOWN_UNTIL)
-
-    if not in_cooldown:
-        for attempt in range(max_retries):
-            try:
-                r = _IMG_HTTP_SESSION.post(
-                    url,
-                    data={'key': api_key, 'action': 'upload', 'format': 'json'},
-                    files={'source': (cache_key, io.BytesIO(upload_bytes), 'image/jpeg')},
-                    headers=cdn_headers,
-                    timeout=(5, req_timeout)
-                )
-                if r.status_code == 200:
-                    data = r.json()
-                    res_url = data.get('image', {}).get('url')
-                    if res_url and 'iili.io' in res_url:
-                        with _CACHE_LOCK:
-                            _CDN_FAIL_STREAK = 0
-                            _CDN_COOLDOWN_UNTIL = 0.0
-                        _save_cdn_cache_threadsafe(cache_key, res_url)
-                        return res_url
-                    else:
-                        print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
-                elif r.status_code in (400, 413):
-                    print(f"Freeimage upload rejected HTTP {r.status_code} (no retry):", r.text[:160])
-                    break
-                elif r.status_code == 429:
-                    retry_after = min(120.0, float(r.headers.get("Retry-After", "60") or 60))
-                    with _CACHE_LOCK:
-                        _CDN_COOLDOWN_UNTIL = time.time() + retry_after
-                    print(f"Freeimage rate-limited HTTP 429 -> cooldown {retry_after}s")
-                    break
-                else:
-                    print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
-            except Exception as e:
-                print(f"Freeimage upload attempt {attempt+1} failed:", e)
-            if attempt + 1 < max_retries:
-                time.sleep(1.0 * (attempt + 1))
-
-        if fast_fail:
+    # Tier 1: Freeimage.host (permanent Cloudflare iili.io) with gentle pacing to avoid HTTP 429 bursts
+    for attempt in range(eff_retries):
+        try:
+            # Respect short cooldown window if another worker just received HTTP 429
             with _CACHE_LOCK:
-                _CDN_FAIL_STREAK += 1
-                if _CDN_FAIL_STREAK >= 2:
-                    _CDN_COOLDOWN_UNTIL = time.time() + 60.0
-                    print("[upload_to_cdn] Freeimage failed 2x in a row -> switching batch to uguu.se CDN for 60s")
+                wait_cd = _CDN_COOLDOWN_UNTIL - time.time()
+            if wait_cd > 0:
+                time.sleep(min(8.0, wait_cd))
 
-    # Tier 2 (Batch Export Fallback): uguu.se fast global CDN (3h lifetime, NOT persisted to permanent cdn_cache)
-    if fast_fail and upload_bytes:
-        uguu_url = _upload_to_uguu(cache_key, upload_bytes, timeout=8)
-        if uguu_url:
-            return uguu_url
+            # Gentle 0.30s spacing across concurrent threads so Freeimage never rate-limits batch exports
+            with _FREEIMAGE_PACING_LOCK:
+                now_ts = time.time()
+                gap = 0.30 - (now_ts - _LAST_FREEIMAGE_UPLOAD_TS)
+                if gap > 0:
+                    time.sleep(gap)
+                _LAST_FREEIMAGE_UPLOAD_TS = time.time()
+
+            r = _IMG_HTTP_SESSION.post(
+                url,
+                data={'key': api_key, 'action': 'upload', 'format': 'json'},
+                files={'source': (cache_key, io.BytesIO(upload_bytes), 'image/jpeg')},
+                headers=cdn_headers,
+                timeout=(6, req_timeout)
+            )
+            if r.status_code == 200:
+                data = r.json()
+                res_url = data.get('image', {}).get('url')
+                if res_url and 'iili.io' in res_url:
+                    with _CACHE_LOCK:
+                        _CDN_FAIL_STREAK = 0
+                        _CDN_COOLDOWN_UNTIL = 0.0
+                    _save_cdn_cache_threadsafe(cache_key, res_url)
+                    return res_url
+                else:
+                    print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
+            elif r.status_code in (400, 413):
+                print(f"Freeimage upload rejected HTTP {r.status_code} (no retry):", r.text[:160])
+                break
+            elif r.status_code == 429:
+                retry_after = min(8.0, max(2.0, float(r.headers.get("Retry-After", "4") or 4)))
+                with _CACHE_LOCK:
+                    _CDN_COOLDOWN_UNTIL = time.time() + retry_after
+                print(f"Freeimage rate-limited HTTP 429 -> brief pause {retry_after}s and retry")
+                time.sleep(retry_after)
+                continue
+            else:
+                print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
+        except Exception as e:
+            print(f"Freeimage upload attempt {attempt+1} failed:", e)
+        if attempt + 1 < eff_retries:
+            time.sleep(1.0 * (attempt + 1))
+
+    with _CACHE_LOCK:
+        _CDN_FAIL_STREAK += 1
 
     return None
 

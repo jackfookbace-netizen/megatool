@@ -1535,6 +1535,66 @@ def test_smart_mixed_manual_group_id_and_per_group_tier_name():
                 f.unlink(missing_ok=True)
 
 
+def test_export_never_emits_uguu_and_guarantees_first_image_cover_fallback():
+    """Verify uguu.se (DNS-blocked in Thailand) is strictly rejected and products without custom cover ALWAYS default to 1st product photo."""
+    assert shopee_service._is_valid_external_shopee_url("https://h.uguu.se/dead123.jpg") is False
+    assert shopee_service._is_valid_external_shopee_url("https://iili.io/valid123.jpg") is True
+    assert shopee_service._is_valid_external_shopee_url("https://shop.ktw.co.th/media/p1.jpg") is True
+
+    fake_detail = {
+        "code": "A291-0015",
+        "sku": "A291-0015",
+        "name": "สมอ แปรงลวดทองเหลือง 5 แถว ANKOR(181101)",
+        "manufacturer": "ANKOR",
+        "price": {"value": 65},
+        "stock": {"stockLevel": 500},
+        "weight": 0.2,
+        "warrenty": "-",
+        "description": "แปรงลวดทองเหลือง 5 แถว",
+    }
+    fake_imgs = [
+        "https://shop.ktw.co.th/medias/a291_1.jpg",
+        "https://shop.ktw.co.th/medias/a291_2.jpg",
+    ]
+    # Simulate user NOT picking or customizing any cover AND simulated CDN upload outage (returns None)
+    product_items = [
+        {
+            "sku": "A291-0015",
+            "price": 117.0,
+            "use_template": True,
+        }
+    ]
+    out_fname = "Test_Shopee_CoverFallback_Output.xlsx"
+    out_disk_path = None
+    try:
+        with patch.object(image_service, "fetch_image_safe", side_effect=lambda *a, **kw: _make_sample_pil_image((800, 800))), \
+             patch.object(ktw_service, "get_product_detail", return_value=fake_detail), \
+             patch.object(shopee_service, "get_product_detail", return_value=fake_detail), \
+             patch.object(shopee_service, "extract_product_images", return_value=fake_imgs), \
+             patch.object(shopee_service, "get_cached_cdn_url", return_value=None), \
+             patch.object(shopee_service, "upload_to_cdn", return_value=None):
+            web_path = shopee_service.export_shopee_batch(
+                product_items=product_items,
+                output_filename=out_fname,
+                shop_name="MEGATOOL",
+                export_mode="smart_mixed",
+                include_comparison=False,
+                shop_id="shop_1",
+            )
+            out_disk_path = os.path.join("app", web_path.lstrip("/"))
+            with zipfile.ZipFile(out_disk_path, "r") as zf:
+                sheet2_xml = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+                ss_xml = zf.read("xl/sharedStrings.xml").decode("utf-8")
+                assert "uguu.se" not in sheet2_xml.lower()
+                assert "uguu.se" not in ss_xml.lower()
+                assert "https://shop.ktw.co.th/medias/a291_1.jpg" in ss_xml
+    finally:
+        if out_disk_path and os.path.exists(out_disk_path):
+            os.remove(out_disk_path)
+        for f in Path("app/static/covers").glob("*A291-0015*"):
+            f.unlink(missing_ok=True)
+
+
 
 
 
