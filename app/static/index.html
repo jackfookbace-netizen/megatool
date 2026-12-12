@@ -9238,34 +9238,35 @@ toggleListedSort(field) {
                     return `/api/standard-frame-preview?url=${encodeURIComponent(rawUrl)}&shop_name=${encodeURIComponent(sName)}&badge_text=${encodeURIComponent(badge)}&v=std_v4_center`;
                 },
 
-                // Warm browser + Render disk cache in background (3 concurrent) so clicking any angle is 0ms instant!
+                // Warm browser + Render disk cache in background (2 concurrent, gently staggered) so clicking angles stays instant without triggering Render HTTP 429
                 prefetchStandardFramePreviews(imgs, openSeq) {
-                    if (!Array.isArray(imgs) || imgs.length === 0) return;
+                    if (!Array.isArray(imgs) || imgs.length === 0 || this.exporting) return;
                     const queue = [];
                     for (const u of imgs) {
                         if (!u || this.isImageUnframed(u) || this.isCollageImage(u) || this.isAlreadyRenderedCoverUrl(u)) continue;
                         const pUrl = this.getStandardFramePreviewUrl(u);
                         if (pUrl && !this._preloadedPreviewUrls[pUrl]) {
                             queue.push(pUrl);
+                            if (queue.length >= 6) break;
                         }
                     }
                     if (queue.length === 0) return;
-                    const maxConcurrent = 3;
+                    const maxConcurrent = 2;
                     let idx = 0;
                     const launchNext = () => {
-                        if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal) return;
+                        if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal || this.exporting) return;
                         if (idx >= queue.length) return;
                         const targetUrl = queue[idx++];
                         const im = new Image();
                         im.onload = () => {
                             this._preloadedPreviewUrls[targetUrl] = true;
-                            launchNext();
+                            setTimeout(launchNext, 120);
                         };
-                        im.onerror = () => { launchNext(); };
+                        im.onerror = () => { setTimeout(launchNext, 250); };
                         im.src = targetUrl;
                     };
                     for (let k = 0; k < Math.min(maxConcurrent, queue.length); k++) {
-                        launchNext();
+                        setTimeout(launchNext, k * 150);
                     }
                 },
 
@@ -9672,10 +9673,12 @@ toggleListedSort(field) {
                                     this._exportPollTimer = null;
                                 }
                                 let pollMisses = 0;
+                                let rateLimitStreak = 0;
                                 let pollFinished = false;
                                 const pollStart = Date.now();
                                 let lastProgressAt = Date.now();
                                 let lastProgressSig = '';
+                                const BASE_POLL_MS = 2800;              // Gentle 2.8s poll interval stays well below Render edge 429 limits
                                 const STALL_TIMEOUT_MS = 3 * 60 * 1000; // Abort only if ZERO progress for 3 consecutive minutes
                                 const MAX_POLL_MS = 20 * 60 * 1000;     // 20-minute hard ceiling for huge 30-50 SKU batches
                                 const pollOnce = async () => {
@@ -9692,6 +9695,7 @@ toggleListedSort(field) {
                                         this.$nextTick(() => lucide.createIcons());
                                         return;
                                     }
+                                    let nextDelayMs = BASE_POLL_MS;
                                     try {
                                         const pRes = await fetch(`/api/export-progress/${encodeURIComponent(taskId)}`, { headers: this.getHeaders() });
                                         if (pollFinished || exportShopSeq !== this._shopSwitchSeq) return;
@@ -9699,6 +9703,7 @@ toggleListedSort(field) {
                                             const pData = await this.safeReadJson(pRes);
                                             if (!pData || pollFinished) return;
                                             pollMisses = 0;
+                                            rateLimitStreak = 0;
                                             const sig = `${pData.current}|${pData.percent}|${pData.sku}|${pData.status}`;
                                             if (sig !== lastProgressSig) {
                                                 lastProgressSig = sig;
@@ -9725,13 +9730,43 @@ toggleListedSort(field) {
                                                 this.$nextTick(() => lucide.createIcons());
                                                 return;
                                             }
+                                        } else if (pRes.status === 429) {
+                                            // Render edge rate-limit: backend export job is STILL running cleanly! Back off gently & never abort prematurely.
+                                            rateLimitStreak += 1;
+                                            const raHeader = pRes.headers ? parseFloat(pRes.headers.get('Retry-After')) : NaN;
+                                            if (Number.isFinite(raHeader) && raHeader > 0) {
+                                                nextDelayMs = Math.min(30000, Math.max(5000, Math.ceil(raHeader * 1000)));
+                                            } else {
+                                                nextDelayMs = Math.min(15000, 4000 * rateLimitStreak);
+                                            }
+                                            if (this.exportProgress) {
+                                                this.exportProgress = {
+                                                    ...this.exportProgress,
+                                                    sku: 'กำลังรอจังหวะเช็กสถานะ (เซิร์ฟเวอร์ยังสร้างไฟล์ต่อเนื่องครับ...)'
+                                                };
+                                            }
+                                        } else if (pRes.status === 502 || pRes.status === 503 || pRes.status === 504) {
+                                            pollMisses += 1;
+                                            nextDelayMs = Math.min(10000, 3500 + pollMisses * 1000);
+                                            if (pollMisses >= 12) {
+                                                pollFinished = true;
+                                                this._exportPollTimer = null;
+                                                this.exporting = false;
+                                                alert('เซิร์ฟเวอร์ตอบสนองช้าชั่วคราว (HTTP ' + pRes.status + ') กรุณารอสักครู่แล้วกดสร้างไฟล์ใหม่อีกครั้งครับ (รูปที่อัปโหลดไปแล้วแคชไว้ให้แล้ว)');
+                                                this.$nextTick(() => lucide.createIcons());
+                                                return;
+                                            }
                                         } else {
                                             pollMisses += 1;
                                             if (pRes.status === 404 || pRes.status === 401 || pollMisses >= 6) {
                                                 pollFinished = true;
                                                 this._exportPollTimer = null;
                                                 this.exporting = false;
-                                                alert('เซิร์ฟเวอร์รีสตาร์ตหรือหมดเวลาระหว่างสร้างไฟล์ (HTTP ' + pRes.status + ') กรุณากด "สร้างไฟล์ Excel ยิง Shopee" ใหม่อีกครั้งครับ');
+                                                if (pRes.status === 401) {
+                                                    alert('เซสชันเข้าสู่ระบบหมดอายุ (HTTP 401) กรุณาล็อกอินใหม่แล้วกดสร้างไฟล์อีกครั้งครับ');
+                                                } else {
+                                                    alert('เซิร์ฟเวอร์รีสตาร์ตหรือหมดเวลาระหว่างสร้างไฟล์ (HTTP ' + pRes.status + ') กรุณากด "สร้างไฟล์ Excel ยิง Shopee" ใหม่อีกครั้งครับ');
+                                                }
                                                 this.$nextTick(() => lucide.createIcons());
                                                 return;
                                             }
@@ -9739,8 +9774,9 @@ toggleListedSort(field) {
                                     } catch (err) {
                                         if (pollFinished) return;
                                         pollMisses += 1;
+                                        nextDelayMs = Math.min(10000, 3500 + pollMisses * 1000);
                                         console.error('Polling error:', err);
-                                        if (pollMisses >= 8) {
+                                        if (pollMisses >= 10) {
                                             pollFinished = true;
                                             this._exportPollTimer = null;
                                             this.exporting = false;
@@ -9750,16 +9786,19 @@ toggleListedSort(field) {
                                         }
                                     }
                                     if (!pollFinished) {
-                                        this._exportPollTimer = setTimeout(pollOnce, 1500);
+                                        this._exportPollTimer = setTimeout(pollOnce, nextDelayMs);
                                     }
                                 };
-                                this._exportPollTimer = setTimeout(pollOnce, 1200);
+                                this._exportPollTimer = setTimeout(pollOnce, 2000);
                                 return;
                             } else if (data.download_url) {
                                 this.downloadUrl = data.download_url;
                                 this.exportWarnings = Array.isArray(data.warnings) ? data.warnings : [];
                                 this.exporting = false;
                             }
+                        } else if (res.status === 429) {
+                            alert('เซิร์ฟเวอร์จำกัดคำขอชั่วคราว (HTTP 429) กรุณารอ 5-10 วินาทีแล้วกด "สร้างไฟล์ Excel ยิง Shopee" ใหม่อีกครั้งครับ');
+                            this.exporting = false;
                         } else {
                             alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + ((data && data.detail) || `HTTP ${res.status}`));
                             this.exporting = false;
