@@ -1296,20 +1296,28 @@ def test_cover_customizations_image_order_fallback_excluded_urls_and_no_legacy_s
             assert not listed_now[sku]["shopee_title"].startswith("[")
 
 
-def test_standard_frame_placement_never_overlaps_template_text_and_stays_large():
-    """Verify standard 2400x2400 frame placement keeps products BIG while guaranteeing
-    ZERO non-white pixels overlap MEGATOOL / BIGPOWER TOOLS header or 'ของแท้ 100%' footer."""
+def test_standard_frame_placement_never_overlaps_template_text_and_stays_large(client):
+    """Verify standard 2400x2400 frame placement trims KTW padding, expands products HUGE
+    right up to the template text, guarantees ZERO overlap, and /api/standard-frame-preview blocks SSRF."""
     from PIL import ImageDraw
 
     # Case 1: Full-bleed dark square macro photo (worst-case overlap)
     im_full = Image.new("RGB", (1000, 1000), (35, 35, 40))
     for is_bp in (False, True):
         nw, nh, px, py = image_service._compute_standard_frame_placement(im_full, 2400, 2, is_bp)
-        assert nw >= 1600 and nh >= 1600, f"Full-bleed product shrunk too small: {nw}x{nh}"
+        assert nw >= 1660 and nh >= 1660, f"Full-bleed product shrunk too small: {nw}x{nh}"
         assert py >= 276, f"Full-bleed overlaps top logo (py={py} < 276)"
         assert py + nh <= 1985, f"Full-bleed overlaps 'ของแท้ 100%' (bottom={py + nh} > 1985)"
 
-    # Case 2: Wide machine with centered top handle (must stay HUGE, >= 85% frame width!)
+    # Case 2: Heavily padded KTW photo (product is only 550x550 inside 1000x1000 white canvas)
+    # Must trim white margin and expand product silhouette >= 1650px (never tiny double-padded!)
+    im_padded = Image.new("RGB", (1000, 1000), (255, 255, 255))
+    ImageDraw.Draw(im_padded).rectangle([225, 225, 775, 775], fill=(200, 40, 40))
+    nw_p, nh_p, px_p, py_p = image_service._compute_standard_frame_placement(im_padded, 2400, 2, False)
+    rendered_box_w = 550 * (nw_p / 1000.0)
+    assert rendered_box_w >= 1650, f"Padded KTW photo did not expand enough: {rendered_box_w:.0f}px"
+
+    # Case 3: Wide machine with centered top handle (must stay HUGE, >= 85% frame width!)
     im_wide = Image.new("RGB", (1000, 1000), (255, 255, 255))
     d = ImageDraw.Draw(im_wide)
     d.rectangle([60, 260, 940, 840], fill=(200, 205, 210))
@@ -1318,16 +1326,28 @@ def test_standard_frame_placement_never_overlaps_template_text_and_stays_large()
 
     for is_bp in (False, True):
         nw, nh, px, py = image_service._compute_standard_frame_placement(im_wide, 2400, 2, is_bp)
-        # Actual rendered machine width is 0.88 * nw -> must be >= 1800px (75%+ of 2400px!)
-        assert nw * 0.88 >= 1800, f"Wide tool shrunk too much: nw={nw}"
-        # Render product-only mask on white canvas and verify 0 dark pixels in logo & footer zones
+        assert nw * 0.88 >= 1850, f"Wide tool shrunk too much: nw={nw} (rendered_w={nw * 0.88:.0f})"
+        # Render product-only mask on white canvas and verify 0 dark pixels in logo, 'ของแท้ 100%', & ribbon zones
         test_canvas = Image.new("RGB", (2400, 2400), (255, 255, 255))
         test_canvas.paste(im_wide.resize((nw, nh)), (px, py))
         logo_x0 = 954 if is_bp else 1330
         logo_zone = test_canvas.crop((logo_x0, 80, 2340, 276))
-        footer_zone = test_canvas.crop((1273, 1985, 2340, 2340))
+        badge_zone = test_canvas.crop((1578, 1985, 2340, 2145))
+        ribbon_zone = test_canvas.crop((1268, 2160, 2340, 2350))
         assert image_service.nonwhite_bbox(logo_zone, threshold=235) is None, f"Overlaps top logo (is_bp={is_bp})"
-        assert image_service.nonwhite_bbox(footer_zone, threshold=235) is None, f"Overlaps bottom footer (is_bp={is_bp})"
+        assert image_service.nonwhite_bbox(badge_zone, threshold=235) is None, f"Overlaps 'ของแท้ 100%' (is_bp={is_bp})"
+        assert image_service.nonwhite_bbox(ribbon_zone, threshold=235) is None, f"Overlaps bottom ribbon (is_bp={is_bp})"
+
+    # Case 4: /api/standard-frame-preview SSRF host guard
+    assert client.get("/api/standard-frame-preview?url=http://169.254.169.254/latest/meta-data/").status_code == 400
+    assert client.get("/api/standard-frame-preview?url=https://evil.example.com/x.jpg").status_code == 400
+    with patch.object(image_service, "fetch_image_safe", return_value=im_padded.copy()):
+        r_ok = client.get("/api/standard-frame-preview?url=https://shop.ktw.co.th/test_std_prev.jpg&shop_name=MEGATOOL")
+        assert r_ok.status_code == 200
+        assert r_ok.headers.get("content-type", "").startswith("image/jpeg")
+        assert len(r_ok.content) > 4000
+    for f in Path("app/static/covers").glob("stdprev_*.jpg"):
+        f.unlink(missing_ok=True)
 
 
 

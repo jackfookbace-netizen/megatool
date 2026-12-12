@@ -1731,6 +1731,69 @@ def api_delete_saved_cover(req: DeleteCoverRequest, user: dict = Depends(require
     invalidate_cdn_cache(filenames=fnames_to_invalidate, url_matches=urls_to_invalidate, flush_db=True)
     return {"success": True}
 
+@app.get("/api/standard-frame-preview")
+def api_standard_frame_preview(
+    url: str = Query(..., description="Raw product image URL"),
+    shop_name: Optional[str] = Query("MEGATOOL"),
+    badge_text: Optional[str] = Query("มีสต็อกพร้อมส่งทันที"),
+    v: Optional[str] = Query(""),
+):
+    """Fast WYSIWYG 1200x1200 Standard Shop Frame preview using exact pixel-tight placement.
+    Strictly whitelists product image domains to prevent SSRF."""
+    import hashlib
+    from urllib.parse import urlparse
+    from app.image_service import STANDARD_FRAME_LAYOUT_VER
+
+    clean_u = (url or "").strip()
+    if not clean_u:
+        raise HTTPException(status_code=400, detail="Missing image URL")
+
+    ALLOWED_PREVIEW_HOSTS = {"shop.ktw.co.th", "iili.io", "freeimage.host", "uguu.se"}
+    if clean_u.startswith("/static/covers/"):
+        local_src = _safe_cover_path(clean_u.split("/static/covers/", 1)[-1].split("?")[0])
+        if not local_src or not os.path.exists(local_src):
+            raise HTTPException(status_code=404, detail="Local image not found")
+        src_target = local_src
+    else:
+        parsed = urlparse(clean_u)
+        if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in ALLOWED_PREVIEW_HOSTS:
+            raise HTTPException(status_code=400, detail="Disallowed image host")
+        src_target = clean_u
+
+    s_name = (shop_name or "MEGATOOL").strip() or "MEGATOOL"
+    b_text = (badge_text or "มีสต็อกพร้อมส่งทันที").strip() or "มีสต็อกพร้อมส่งทันที"
+    key_hash = hashlib.md5(f"{clean_u}|{s_name}|{b_text}|{STANDARD_FRAME_LAYOUT_VER}".encode("utf-8")).hexdigest()[:14]
+    cache_fn = f"stdprev_{key_hash}.jpg"
+    cache_path = _safe_cover_path(cache_fn)
+    if not cache_path:
+        raise HTTPException(status_code=400, detail="Invalid cache key")
+
+    cache_headers = {"Cache-Control": "public, max-age=86400"}
+    if os.path.exists(cache_path) and os.path.getsize(cache_path) > 4000:
+        return FileResponse(cache_path, media_type="image/jpeg", headers=cache_headers)
+
+    with _get_cover_file_lock(cache_fn):
+        if os.path.exists(cache_path) and os.path.getsize(cache_path) > 4000:
+            return FileResponse(cache_path, media_type="image/jpeg", headers=cache_headers)
+        try:
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            generate_cover(
+                src_target,
+                cache_path,
+                badge_text=b_text,
+                shop_name=s_name,
+                overwrite=True,
+                template_type="standard",
+                hd_scale=1,
+            )
+            if os.path.exists(cache_path) and os.path.getsize(cache_path) > 4000:
+                return FileResponse(cache_path, media_type="image/jpeg", headers=cache_headers)
+        except Exception as e_prev:
+            print(f"Standard frame preview warning ({clean_u[:60]}): {e_prev}")
+            raise HTTPException(status_code=502, detail="Failed to render preview")
+    raise HTTPException(status_code=500, detail="Preview render produced empty file")
+
+
 @app.post("/api/preview-cover")
 def api_preview_cover(req: PreviewRequest, user: dict = Depends(require_auth)):
     import hashlib

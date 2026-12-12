@@ -2357,14 +2357,10 @@
                         <div @click="openImageLightbox(getCanvasImageUrl())"
                              class="w-full max-w-[440px] aspect-square mx-auto bg-white border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center relative shadow-inner cursor-zoom-in group transition-colors hover:border-blue-400 hover:shadow-md"
                              title="คลิกเพื่อดูภาพขนาดใหญ่ (Ultra-HD 2400x2400px)">
-                            <img :src="getCanvasImageUrl()" @load="$event.target.dataset.retryCount = '0'" @error="onCoverLoadError($event)"
-                                 class="w-full h-full object-contain box-border"
-                                 :style="shouldShowInstantFrameOverlay() ? 'padding: 12% 3% 18.2% 3%; image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;' : 'image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;'">
-                            
-                            <!-- Instant 2400x2400 Official Pillow-Rendered MEGATOOL Frame PNG (0ms, 100% Exact Scale on all angles) -->
-                            <img x-show="shouldShowInstantFrameOverlay()"
-                                 :src="getShopFrameOverlayUrl()"
-                                 class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none z-10"
+                            <img :src="shouldShowInstantFrameOverlay() ? getStandardFramePreviewUrl(getCanvasImageUrl()) : getCanvasImageUrl()"
+                                 @load="$event.target.dataset.retryCount = '0'"
+                                 @error="onCoverLoadError($event)"
+                                 class="w-full h-full object-contain"
                                  style="image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;">
 
                             <div class="absolute bottom-3 left-3 flex items-center space-x-1.5 z-20 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -2464,7 +2460,7 @@
                                                 class="w-14 h-14 rounded-xl border-2 p-0.5 flex items-center justify-center transition-all cursor-pointer relative overflow-hidden">
                                             <img :src="img" @error="onImageLoadError(idx, img)"
                                                  class="w-full h-full object-contain box-border pointer-events-none"
-                                                 :style="(!isImageUnframed(img) && !isCollageImage(img)) ? 'padding: 12% 3% 18.2% 3%;' : ''">
+                                                 :style="(!isImageUnframed(img) && !isCollageImage(img)) ? 'padding: 7% 2% 11% 2%;' : ''">
                                             <img x-show="!isImageUnframed(img) && !isCollageImage(img)"
                                                  :src="getShopFrameOverlayUrl()"
                                                  class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none">
@@ -3770,14 +3766,10 @@
                      title="คลิกที่รูปเพื่อสลับซูมดูรายละเอียดตัวอักษรขนาดจริง (2400x2400px)">
                     <div class="relative flex items-center justify-center aspect-square bg-white"
                          :class="lightboxZoomed ? 'w-[1400px] h-[1400px] shrink-0' : 'h-[80vh] w-[80vh] max-w-[88vw] max-h-[88vw]'">
-                        <img :src="lightboxImageUrl" 
-                             class="w-full h-full object-contain box-border select-none"
-                             :style="shouldShowLightboxFrameOverlay(lightboxImageUrl) ? 'padding: 12% 3% 18.2% 3%; image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;' : 'image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;'"
+                        <img :src="shouldShowLightboxFrameOverlay(lightboxImageUrl) ? getStandardFramePreviewUrl(lightboxImageUrl) : lightboxImageUrl" 
+                             class="w-full h-full object-contain select-none"
+                             style="image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;"
                              alt="รูปขยายขนาดใหญ่">
-                        <img x-show="shouldShowLightboxFrameOverlay(lightboxImageUrl)"
-                             :src="getShopFrameOverlayUrl()"
-                             class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none"
-                             style="image-rendering: -webkit-optimize-contrast; image-rendering: high-quality;">
                     </div>
                 </div>
                 <div class="mt-3 flex flex-wrap items-center justify-center gap-3">
@@ -9003,6 +8995,13 @@ toggleListedSort(field) {
                         return `/assets/logos/official/${b}.png`;
                     }
                     return null;
+                },
+
+                getStandardFramePreviewUrl(rawUrl) {
+                    if (!rawUrl || typeof rawUrl !== 'string') return '';
+                    const sName = this.shopName || (this.currentShop && this.currentShop.brand_display) || (this.activeShopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL');
+                    const badge = this.customBadgeText || 'มีสต็อกพร้อมส่งทันที';
+                    return `/api/standard-frame-preview?url=${encodeURIComponent(rawUrl)}&shop_name=${encodeURIComponent(sName)}&badge_text=${encodeURIComponent(badge)}&v=std_v3_tight`;
                 },
 
                 getShopFrameOverlayUrl() {
