@@ -9001,7 +9001,7 @@ toggleListedSort(field) {
                     if (!rawUrl || typeof rawUrl !== 'string') return '';
                     const sName = this.shopName || (this.currentShop && this.currentShop.brand_display) || (this.activeShopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL');
                     const badge = this.customBadgeText || 'มีสต็อกพร้อมส่งทันที';
-                    return `/api/standard-frame-preview?url=${encodeURIComponent(rawUrl)}&shop_name=${encodeURIComponent(sName)}&badge_text=${encodeURIComponent(badge)}&v=std_v3_tight`;
+                    return `/api/standard-frame-preview?url=${encodeURIComponent(rawUrl)}&shop_name=${encodeURIComponent(sName)}&badge_text=${encodeURIComponent(badge)}&v=std_v4_center`;
                 },
 
                 getShopFrameOverlayUrl() {

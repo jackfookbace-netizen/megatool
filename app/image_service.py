@@ -997,14 +997,14 @@ def generate_cover(
 
 _STATIC_FRAME_CACHE = {}
 _STATIC_FRAME_LOCK = threading.Lock()
-STANDARD_FRAME_LAYOUT_VER = "std_v3_tight"
+STANDARD_FRAME_LAYOUT_VER = "std_v4_center"
 
 
 def _compute_standard_frame_placement(raw_img, canvas_size: int, hd_scale: int, is_bigpower: bool):
     """Computes (new_w, new_h, px, py) for placing raw_img inside the Standard Shop Frame.
-    Trims KTW's built-in white margin and expands the product as LARGE as possible — hugging
-    tightly right up to the template text (8-14px breathing room on 2400px) with ZERO overlap:
-      - Outer red/navy border (22*HD_S -> inner margin 26*HD_S)
+    Keeps every product DEAD-CENTER horizontally (equal left/right margins) and optically centered
+    vertically, while expanding as LARGE as possible right up to the template text with ZERO overlap:
+      - Outer red/navy border (22*HD_S -> clean inner margin 46*HD_S so handle/base never kiss the border)
       - Top-right shop logo (MEGATOOL / BIGPOWER TOOLS)
       - Bottom-right 'ของแท้ 100%' (x >= 782*HD_S, y >= 986*HD_S)
       - Bottom-right slanted ribbon 'มีสต็อกพร้อมส่งทันที' (x >= 626*HD_S, y >= 1072*HD_S)
@@ -1014,11 +1014,11 @@ def _compute_standard_frame_placement(raw_img, canvas_size: int, hd_scale: int, 
     if w <= 0 or h <= 0:
         return canvas_size, canvas_size, 0, 0
 
-    pad = 26 * HD_S
+    pad = 46 * HD_S               # 92px on 2400px (44px border + 48px clean white breathing room!)
     inner_x0 = pad
     inner_x1 = canvas_size - pad
     inner_y0 = pad
-    inner_y1 = canvas_size - pad
+    inner_y1 = 1090 * HD_S        # Keep bottom nicely above bottom border / ribbon level (never slammed to edge)
 
     # Exact pixel-measured forbidden zones from 2400x2400 frame PNGs (+ crisp 8-14px gap)
     logo_x0 = (470 if is_bigpower else 658) * HD_S
@@ -1095,51 +1095,42 @@ def _compute_standard_frame_placement(raw_img, canvas_size: int, hd_scale: int, 
         if sbw > (inner_x1 - inner_x0) + 0.5 or sbh > (inner_y1 - inner_y0) + 0.5:
             return None
 
-        ideal_ox = max(inner_x0, min(inner_x1 - sbw, (canvas_size - sbw) / 2.0))
+        # STRICT HORIZONTAL DEAD-CENTER (equal left & right margins — NEVER pushed off-center to the left!)
+        center_ox = (canvas_size - sbw) / 2.0
+        # Optical vertical center sits right between top logo and bottom 'ของแท้ 100%'
         ideal_oy = max(inner_y0, min(inner_y1 - sbh, (logo_y1 + badge_y0 - sbh) / 2.0))
 
-        if _fits_at(scale, ideal_ox, ideal_oy):
-            return (ideal_ox, ideal_oy)
+        if _fits_at(scale, center_ox, ideal_oy):
+            return (center_ox, ideal_oy)
 
-        # Smart shift-first candidates: try centered vertical shifts first, then gentle leftward shifts
+        # Allow ONLY subtle vertical adjustments (±65*HD_S max) so the product always looks centered vertically too!
+        max_v_drift = 65 * HD_S
         y_candidates = [
             ideal_oy,
             badge_y0 - sbh,
             logo_y1,
-            ribbon_y0 - sbh,
             (inner_y0 + badge_y0 - sbh) / 2.0,
-            (inner_y0 + ribbon_y0 - sbh) / 2.0,
-            inner_y0,
-            inner_y1 - sbh,
         ]
-        for dy_step in (-40, -20, 20, 40, -80, 80, -120, 120, -160, 160):
+        for dy_step in (-15, 15, -30, 30, -45, 45, -60, 60):
             y_candidates.append(ideal_oy + dy_step * HD_S)
-
-        # Allow nudging left up to 11% of canvas width so large tools sit cleanly beside top/bottom-right text
-        max_left_shift = min(135 * HD_S, max(0.0, ideal_ox - inner_x0))
-        x_candidates = [ideal_ox]
-        if max_left_shift > 1:
-            for frac in (0.2, 0.4, 0.6, 0.8, 1.0):
-                x_candidates.append(ideal_ox - max_left_shift * frac)
 
         best = None
         best_cost = float('inf')
-        for cx in x_candidates:
-            cx_c = max(inner_x0, min(inner_x1 - sbw, cx))
-            for cy in y_candidates:
-                cy_c = max(inner_y0, min(inner_y1 - sbh, cy))
-                if _fits_at(scale, cx_c, cy_c):
-                    cost = abs(cy_c - ideal_oy) + abs(cx_c - ideal_ox) * 1.8
-                    if cost < best_cost:
-                        best_cost = cost
-                        best = (cx_c, cy_c)
+        for cy in y_candidates:
+            cy_c = max(inner_y0, min(inner_y1 - sbh, cy))
+            if abs(cy_c - ideal_oy) > max_v_drift:
+                continue
+            if _fits_at(scale, center_ox, cy_c):
+                cost = abs(cy_c - ideal_oy)
+                if cost < best_cost:
+                    best_cost = cost
+                    best = (center_ox, cy_c)
         return best
 
-    # Guaranteed collision-free baseline scale (fits strictly between logo_y1 and badge_y0)
+    # Guaranteed collision-free centered baseline scale (fits strictly between logo_y1 and badge_y0)
     s_safe = min((inner_x1 - inner_x0) / bw, (badge_y0 - logo_y1) / bh)
-    # Upper bound scale: expand trimmed product silhouette ALL THE WAY to the frame & text edges!
+    # Upper bound scale: expand centered product silhouette right up to the frame & text edges!
     s_max_box = min((inner_x1 - inner_x0) / bw, (inner_y1 - inner_y0) / bh)
-    # Only guard against absurd upscaling of tiny low-res icons (<150px)
     max_upscale = 6.0 if max(bw, bh) >= 150 else 3.0
     s_hi = min(s_max_box, max_upscale * HD_S)
     s_lo = min(s_safe, s_hi)
@@ -1149,7 +1140,7 @@ def _compute_standard_frame_placement(raw_img, canvas_size: int, hd_scale: int, 
     if best_origin is None:
         best_scale = s_safe
         best_origin = (
-            max(inner_x0, (canvas_size - bw * best_scale) / 2.0),
+            (canvas_size - bw * best_scale) / 2.0,
             max(logo_y1, (logo_y1 + badge_y0 - bh * best_scale) / 2.0),
         )
     elif s_hi > s_lo * 1.005:
