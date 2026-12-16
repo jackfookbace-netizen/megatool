@@ -4253,8 +4253,12 @@
                                 cartItem.excluded_indices = [...cust.excluded_indices];
                             }
                             if (cust.template_type && !cartItem.template_type) cartItem.template_type = cust.template_type;
-                            if (cust.cover_mode === 'original' || cust.use_template === false) {
+                            if (cust.use_template === false) {
                                 cartItem.use_template = false;
+                            }
+                            if (cust.manual_original_cover) {
+                                cartItem.manual_original_cover = true;
+                                if (cust.original_cover_url) cartItem.original_cover_url = cust.original_cover_url;
                             }
                         }
 
@@ -4266,14 +4270,22 @@
                             cartItem.has_custom_seo_title = true;
                         }
 
-                        // Restore permanently saved edited cover for THIS shop only (never cross-shop!)
+                        // Precedence: 1) Explicit user manual_original_cover -> 2) Shop's edited cover -> 3) Image #1
                         const exclSet = new Set(Array.isArray(cartItem.excluded_indices) ? cartItem.excluded_indices : []);
                         const rawPool = (Array.isArray(cartItem.all_images) ? cartItem.all_images : [])
                             .filter((u, idx) => u && !this._isEditedCoverUrl(u) && !exclSet.has(idx));
 
                         const curCover = cartItem.cdn_url || cartItem.selected_image || cartItem.image || '';
                         const shopCovers = (scAll && Array.isArray(scAll[sku])) ? scAll[sku] : [];
-                        if (cartItem.use_template !== false && !this._isEditedCoverUrl(curCover) && shopCovers.length > 0) {
+                        if (cartItem.manual_original_cover) {
+                            const chosenOrig = cartItem.original_cover_url || rawPool[0] || (cartItem.all_images && cartItem.all_images[0]) || '';
+                            if (chosenOrig) {
+                                cartItem.cdn_url = null;
+                                cartItem.selected_image = chosenOrig;
+                                cartItem.image = chosenOrig;
+                                cartItem.selected_images = [chosenOrig, ...rawPool.filter(u => u !== chosenOrig)].slice(0, 9);
+                            }
+                        } else if (cartItem.use_template !== false && !this._isEditedCoverUrl(curCover) && shopCovers.length > 0) {
                             const top = shopCovers[0];
                             const bestUrl = (typeof top === 'object' ? (top.cdn_url || top.url) : top) || '';
                             if (bestUrl) {
@@ -6006,7 +6018,9 @@ toggleListedSort(field) {
                                             images: up.images || cur.images,
                                             selected_images: up.selected_images || cur.selected_images,
                                             use_template: true,
-                                            template_type: 'auto_spec'
+                                            template_type: 'auto_spec',
+                                            manual_original_cover: false,
+                                            original_cover_url: null
                                         };
                                     });
                                     try {
@@ -8020,6 +8034,8 @@ toggleListedSort(field) {
                             const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
                             if (cartItem) {
                                 cartItem.use_template = true;
+                                cartItem.manual_original_cover = true;
+                                cartItem.original_cover_url = this.originalCoverUrl;
                                 cartItem.unframed_images = [...this.unframedUrls];
                                 cartItem.cdn_url = null;
                                 cartItem.selected_image = this.originalCoverUrl;
@@ -8087,6 +8103,8 @@ toggleListedSort(field) {
                             const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
                             if (cartItem) {
                                 cartItem.use_template = true;
+                                cartItem.manual_original_cover = true;
+                                cartItem.original_cover_url = targetImg;
                                 cartItem.unframed_images = [...this.unframedUrls];
                                 cartItem.cdn_url = null;
                                 cartItem.selected_image = targetImg;
@@ -8138,13 +8156,26 @@ toggleListedSort(field) {
                         this.savedCoverImages = this.deduplicateSavedCovers(Array.isArray(localCovers) ? localCovers : []);
                     } catch (e) {}
 
-                    // Determine initial cover mode (Custom vs Original)
-                    if (cartItem && cartItem.use_template === false) {
+                    // Determine initial cover mode:
+                    // 1) Explicit user manual_original_cover -> respect their chosen angle!
+                    // 2) Otherwise, edited cover exists -> default to edited cover!
+                    // 3) Otherwise -> Image #1 is automatically Cover #1!
+                    const isExplicitManualOrig = Boolean(
+                        (cartItem && (cartItem.use_template === false || cartItem.manual_original_cover))
+                        || (!cartItem && localCoverCustom && localCoverCustom.manual_original_cover)
+                    );
+                    if (isExplicitManualOrig) {
                         this.coverMode = 'original';
-                        this.customUseTemplate = false;
-                        this.userManuallyTurnedOffTemplate = true;
-                        this.renderedCoverUrl = cartItem.selected_image || (p.all_images && p.all_images[0]) || p.image;
+                        this.customUseTemplate = !(cartItem && cartItem.use_template === false);
+                        this.userManuallyTurnedOffTemplate = Boolean(cartItem && cartItem.use_template === false);
+                        const chosenOrig = (cartItem && (cartItem.original_cover_url || (!this._isEditedCoverUrl(cartItem.selected_image) ? cartItem.selected_image : '')))
+                            || (localCoverCustom && localCoverCustom.original_cover_url)
+                            || (p.all_images && p.all_images[0])
+                            || p.image;
+                        this.originalCoverUrl = chosenOrig || null;
+                        this.renderedCoverUrl = null;
                         this.activeCustomCoverUrl = null;
+                        this.viewingSavedCover = false;
                     } else {
                         this.coverMode = 'custom';
                         this.customUseTemplate = true;
@@ -8194,7 +8225,7 @@ toggleListedSort(field) {
                                         localStorage.setItem(scStorageKey, JSON.stringify(all));
                                     } catch (e) {}
 
-                                    if (this.savedCoverImages.length > 0 && !(cartItem && cartItem.use_template === false)) {
+                                    if (this.savedCoverImages.length > 0 && !isExplicitManualOrig && this.coverMode !== 'original') {
                                         const first = typeof this.savedCoverImages[0] === 'object'
                                             ? (this.savedCoverImages[0].cdn_url || this.savedCoverImages[0].url)
                                             : this.savedCoverImages[0];
@@ -8243,8 +8274,14 @@ toggleListedSort(field) {
                                         this.itemHasCustomSeoTitle = true;
                                     }
                                     if (Array.isArray(c.unframed_images)) this.unframedUrls = [...c.unframed_images];
-                                    // Rule: if an edited cover exists for this product, keep it as default Cover #1 (never let stale cover_mode='original' override it!)
-                                    if (c.cover_mode && !(c.cover_mode === 'original' && (this.activeCustomCoverUrl || (this.savedCoverImages && this.savedCoverImages.length > 0)))) {
+                                    // Respect explicit user manual_original_cover choice; otherwise keep edited cover as default!
+                                    if (c.manual_original_cover) {
+                                        this.coverMode = 'original';
+                                        this.activeCustomCoverUrl = null;
+                                        this.renderedCoverUrl = null;
+                                        this.viewingSavedCover = false;
+                                        if (c.original_cover_url) this.originalCoverUrl = c.original_cover_url;
+                                    } else if (c.cover_mode && !(c.cover_mode === 'original' && (this.activeCustomCoverUrl || (this.savedCoverImages && this.savedCoverImages.length > 0)))) {
                                         this.coverMode = c.cover_mode;
                                     }
                                     if (c.template_type) this.coverTemplateType = c.template_type;
@@ -8845,6 +8882,8 @@ toggleListedSort(field) {
                         custom_image_order: curAllImgs,
                         excluded_indices: curExclIndices,
                         excluded_image_urls: curExclUrls,
+                        manual_original_cover: (this.coverMode === 'original'),
+                        original_cover_url: (this.coverMode === 'original') ? (this.originalCoverUrl || this.getEffectiveOriginalCoverUrl() || null) : null,
                         updated_at: Date.now()
                     };
 
@@ -8974,6 +9013,8 @@ toggleListedSort(field) {
                     if (sku) {
                         const cartItem = (this.selectedItems || []).find(i => i.sku === sku);
                         if (cartItem) {
+                            cartItem.manual_original_cover = false;
+                            cartItem.original_cover_url = null;
                             cartItem.cdn_url = (typeof cImg === 'object' && cImg.cdn_url) ? cImg.cdn_url : null;
                             cartItem.selected_image = chosenUrl;
                             cartItem.image = chosenUrl;
@@ -9042,6 +9083,8 @@ toggleListedSort(field) {
                             ? this.activePreviewItem.all_images
                             : (Array.isArray(cartItem.all_images) ? cartItem.all_images : []);
                         const inclRaw = rawAll.filter((u, i) => u && !this._isEditedCoverUrl(u) && !this.isImageExcluded(i));
+                        cartItem.manual_original_cover = false;
+                        cartItem.original_cover_url = null;
                         cartItem.cdn_url = cdnUrl || null;
                         cartItem.selected_image = effCoverUrl;
                         cartItem.image = effCoverUrl;
@@ -9895,6 +9938,8 @@ toggleListedSort(field) {
                         this.selectedItems[existingIndex].badge = this.customBadgeText;
                         this.selectedItems[existingIndex].use_template = itemUseTemplate;
                         this.selectedItems[existingIndex].template_type = this.coverTemplateType || 'auto_spec';
+                        this.selectedItems[existingIndex].manual_original_cover = (this.coverMode === 'original');
+                        this.selectedItems[existingIndex].original_cover_url = (this.coverMode === 'original') ? coverImg : null;
                         this.selectedItems[existingIndex].unframed_images = [...this.unframedUrls];
                         this.selectedItems[existingIndex].custom_model = this.customCoverModel;
                         this.selectedItems[existingIndex].custom_category = this.customCoverCategory;
@@ -9934,6 +9979,8 @@ toggleListedSort(field) {
                             badge: this.customBadgeText,
                             use_template: itemUseTemplate,
                             template_type: this.coverTemplateType || 'auto_spec',
+                            manual_original_cover: (this.coverMode === 'original'),
+                            original_cover_url: (this.coverMode === 'original') ? coverImg : null,
                             unframed_images: [...this.unframedUrls],
                             stock: this.activePreviewItem.stock?.stockLevel || this.activePreviewItem.stock || 0
                         });

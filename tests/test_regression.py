@@ -1635,6 +1635,76 @@ def test_upload_to_cdn_3tier_waterfall_on_freeimage_429(tmp_path):
     image_service._CDN_FAIL_STREAK = 0
 
 
+def test_cart_cover_precedence_manual_override_beats_saved_cover(client, auth_headers):
+    """Verify exact 3-level cover precedence on GET /api/cart:
+    1) Explicit user pick (manual_original_cover=True) ALWAYS wins over saved edited cover.
+    2) Otherwise, saved edited cover beats raw Image #1.
+    3) Otherwise, Image #1 is default Cover #1."""
+    sku_a = "COV-PREC-MANUAL"
+    sku_b = "COV-PREC-EDITED"
+    sku_c = "COV-PREC-RAW1"
+
+    storage_service.save_json_store(
+        "saved_covers.json",
+        {
+            sku_a: [{"url": "/static/covers/COV-PREC-MANUAL_auto.jpg", "cdn_url": "https://iili.io/editedA.jpg"}],
+            sku_b: [{"url": "/static/covers/COV-PREC-EDITED_auto.jpg", "cdn_url": "https://iili.io/editedB.jpg"}],
+        },
+    )
+    storage_service.save_json_store(
+        "cart.json",
+        {
+            "shop_1": [
+                {
+                    "sku": sku_a,
+                    "name": "Product A",
+                    "price": 500,
+                    "cost_price": 300,
+                    "all_images": ["https://shop.ktw.co.th/a1.jpg", "https://shop.ktw.co.th/a2.jpg"],
+                    "selected_image": "https://shop.ktw.co.th/a2.jpg",
+                    "selected_images": ["https://shop.ktw.co.th/a2.jpg", "https://shop.ktw.co.th/a1.jpg"],
+                    "use_template": True,
+                    "manual_original_cover": True,
+                    "original_cover_url": "https://shop.ktw.co.th/a2.jpg",
+                },
+                {
+                    "sku": sku_b,
+                    "name": "Product B",
+                    "price": 500,
+                    "cost_price": 300,
+                    "all_images": ["https://shop.ktw.co.th/b1.jpg", "https://shop.ktw.co.th/b2.jpg"],
+                    "selected_image": "https://shop.ktw.co.th/b1.jpg",
+                    "selected_images": ["https://shop.ktw.co.th/b1.jpg", "https://shop.ktw.co.th/b2.jpg"],
+                    "use_template": True,
+                },
+                {
+                    "sku": sku_c,
+                    "name": "Product C",
+                    "price": 500,
+                    "cost_price": 300,
+                    "all_images": ["https://shop.ktw.co.th/c1.jpg", "https://shop.ktw.co.th/c2.jpg"],
+                    "selected_image": "",
+                    "selected_images": [],
+                    "use_template": True,
+                },
+            ],
+            "shop_2": [],
+        },
+    )
+
+    with patch.object(ktw_service, "get_product_detail", return_value=None), \
+         patch.object(ktw_service, "get_cached_product_detail", return_value=None):
+        res = client.get("/api/cart?shop_id=shop_1", headers=auth_headers)
+        assert res.status_code == 200
+        by_sku = {it["sku"]: it for it in res.json()["items"]}
+        # 1) Manual user pick (a2.jpg) MUST NOT be overwritten by editedA.jpg!
+        assert by_sku[sku_a]["selected_image"] == "https://shop.ktw.co.th/a2.jpg"
+        # 2) No manual override + has edited cover -> editedB.jpg wins automatically!
+        assert by_sku[sku_b]["selected_image"] == "https://iili.io/editedB.jpg"
+        # 3) No edited cover -> Image #1 (c1.jpg) is default!
+        assert by_sku[sku_c]["selected_image"] == "https://shop.ktw.co.th/c1.jpg"
+
+
 
 
 

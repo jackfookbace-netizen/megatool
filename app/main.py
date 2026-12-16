@@ -846,11 +846,21 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
                 is_custom_cover = _is_edited_cov(cand_cover)
                 curr_sel = it.get("selected_images") or []
                 # Respect explicit excluded_indices — never resurrect images the user intentionally excluded!
+                is_manual_orig_pre = bool(it.get("manual_original_cover") or cust_sku.get("manual_original_cover"))
+                chosen_orig_pre = (
+                    it.get("original_cover_url")
+                    or cust_sku.get("original_cover_url")
+                    or (cand_cover if (is_manual_orig_pre and cand_cover and not is_custom_cover) else "")
+                )
                 if not has_exclusions and (had_dup_all or had_dup_sel or not curr_sel or (len(curr_sel) <= 2 and len(raw_imgs) > 1)):
-                    if is_custom_cover:
+                    if is_custom_cover and not is_manual_orig_pre:
                         it["selected_image"] = cand_cover
                         it["image"] = cand_cover
                         it["selected_images"] = [cand_cover] + [u for u in raw_imgs if u != cand_cover]
+                    elif is_manual_orig_pre and chosen_orig_pre:
+                        it["selected_image"] = chosen_orig_pre
+                        it["image"] = chosen_orig_pre
+                        it["selected_images"] = [chosen_orig_pre] + [u for u in raw_imgs if u != chosen_orig_pre]
                     else:
                         it["selected_image"] = raw_imgs[0]
                         it["image"] = raw_imgs[0]
@@ -858,9 +868,28 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
                     cost_changed = True
 
             # Default Cover Precedence Rule:
-            # 1) If an edited cover exists for this product in this shop -> ALWAYS default to that edited cover as Cover #1.
-            # 2) Otherwise (no edited cover) -> ALWAYS default to Image #1 (all_images[0]).
-            if sku and it.get("use_template") is not False:
+            # 1) Explicit user pick (manual_original_cover=True) -> ALWAYS respect the user's chosen cover angle!
+            # 2) Otherwise, if an edited cover exists for this product in this shop -> ALWAYS default to that edited cover as Cover #1.
+            # 3) Otherwise (no edited cover) -> ALWAYS default to Image #1 (all_images[0]).
+            is_manual_orig = bool(it.get("manual_original_cover") or cust_sku.get("manual_original_cover"))
+            if is_manual_orig:
+                it["manual_original_cover"] = True
+                chosen_orig = it.get("original_cover_url") or cust_sku.get("original_cover_url")
+                if not chosen_orig and it.get("selected_image") and not _is_edited_cov(it.get("selected_image")):
+                    chosen_orig = it.get("selected_image")
+                if not chosen_orig and it.get("all_images"):
+                    chosen_orig = it["all_images"][0]
+                if chosen_orig:
+                    it["original_cover_url"] = chosen_orig
+                    if _is_edited_cov(it.get("selected_image") or "") or not it.get("selected_image"):
+                        it["selected_image"] = chosen_orig
+                        it["image"] = chosen_orig
+                        it["cdn_url"] = None
+                        excl_set = set(it.get("excluded_indices") or [])
+                        raw_pool = [u for i_u, u in enumerate(it.get("all_images") or []) if u and not _is_edited_cov(u) and i_u not in excl_set]
+                        it["selected_images"] = [chosen_orig] + [u for u in raw_pool if u != chosen_orig][:8]
+                        cost_changed = True
+            elif sku and it.get("use_template") is not False:
                 cur_cov = it.get("cdn_url") or it.get("selected_image") or it.get("image") or ""
                 shop_cov_entries = sc_for_cart.get(_saved_cover_key(sku, sid)) or []
                 if not _is_edited_cov(cur_cov) and isinstance(shop_cov_entries, list) and shop_cov_entries:
@@ -1523,6 +1552,8 @@ class CoverCustomizationRequest(BaseModel):
     custom_image_order: Optional[List[str]] = None
     excluded_indices: Optional[List[int]] = None
     excluded_image_urls: Optional[List[str]] = None
+    manual_original_cover: Optional[bool] = None
+    original_cover_url: Optional[str] = None
     shop_id: Optional[str] = "shop_1"
 
 @app.get("/api/cover-customizations")
@@ -1616,6 +1647,8 @@ def api_save_cover_customizations(req: CoverCustomizationRequest, user: dict = D
                 "custom_image_order": req.custom_image_order if req.custom_image_order is not None else prev.get("custom_image_order", []),
                 "excluded_indices": req.excluded_indices if req.excluded_indices is not None else prev.get("excluded_indices", []),
                 "excluded_image_urls": req.excluded_image_urls if req.excluded_image_urls is not None else prev.get("excluded_image_urls", []),
+                "manual_original_cover": req.manual_original_cover if req.manual_original_cover is not None else prev.get("manual_original_cover", False),
+                "original_cover_url": req.original_cover_url if req.original_cover_url is not None else (prev.get("original_cover_url") if req.manual_original_cover is None else None),
                 "updated_at": int(time.time())
             }
             save_json_store("cover_customizations.json", data)
@@ -2451,6 +2484,8 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
                 "cdn_url": None,
                 "use_template": True,
                 "template_type": "auto_spec",
+                "manual_original_cover": False,
+                "original_cover_url": None,
                 "all_images": imgs,
                 "images": imgs,
                 "selected_images": [clean_url] + extra_angles,
