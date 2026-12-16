@@ -786,8 +786,8 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
         sc_for_cart = _load_saved_covers_db()
 
         def _is_edited_cov(u: str) -> bool:
-            s = str(u or "")
-            return bool(s and ("iili.io" in s or "uguu.se" in s or "/static/covers/" in s or "_preview" in s))
+            s = str(u or "").lower()
+            return bool(s and ("iili.io/" in s or "pomf2.lain.la/f/" in s or "pixhost.to/images/" in s or "uguu.se" in s or "/static/covers/" in s or "_preview" in s))
 
         need_detail_set = set(need_detail_skus)
         cost_changed = False
@@ -857,7 +857,9 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
                         it["selected_images"] = list(raw_imgs)
                     cost_changed = True
 
-            # Auto-restore this shop's saved cover onto re-added cart items (strictly scoped to sid, never cross-shop!)
+            # Default Cover Precedence Rule:
+            # 1) If an edited cover exists for this product in this shop -> ALWAYS default to that edited cover as Cover #1.
+            # 2) Otherwise (no edited cover) -> ALWAYS default to Image #1 (all_images[0]).
             if sku and it.get("use_template") is not False:
                 cur_cov = it.get("cdn_url") or it.get("selected_image") or it.get("image") or ""
                 shop_cov_entries = sc_for_cart.get(_saved_cover_key(sku, sid)) or []
@@ -874,6 +876,14 @@ def api_get_cart(shop_id: Optional[str] = Query("shop_1"), user: dict = Depends(
                         if not raw_pool:
                             raw_pool = [u for u in (it.get("selected_images") or []) if u and not _is_edited_cov(u)]
                         it["selected_images"] = [best_url] + [u for u in raw_pool if u != best_url][:8]
+                        cost_changed = True
+                elif not cur_cov and it.get("all_images"):
+                    first_raw = it["all_images"][0]
+                    if first_raw:
+                        it["selected_image"] = first_raw
+                        it["image"] = first_raw
+                        if not it.get("selected_images"):
+                            it["selected_images"] = list(it["all_images"])[:9]
                         cost_changed = True
 
             raw_ktw = (it.get("ktw_name") or it.get("name") or sku).strip()
