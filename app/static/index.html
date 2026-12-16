@@ -5905,100 +5905,171 @@ toggleListedSort(field) {
                     }
                 },
 
+                hasEditedAutoSpecCover(it) {
+                    if (!it) return false;
+                    const u = String(it.cdn_url || it.selected_image || it.image || '').toLowerCase();
+                    if (!u) return false;
+                    return u.includes('/static/covers/') || u.includes('iili.io/') || u.includes('pomf2.lain.la/f/') || u.includes('pixhost.to/images/') || u.includes('_preview');
+                },
+
                 async batchAutoSpecCart() {
                     if (this.batchGeneratingAutoSpec || this.exporting || this.clearingEditedCovers || this.selectedItems.length === 0) return;
+
+                    // Smart Missing-Only Detection: if some items already have Auto-Spec covers and some are missing,
+                    // automatically fill ONLY the missing ones (fast & never overwrites finished items)!
+                    const missingSkus = this.selectedItems.filter(it => it && it.sku && !this.hasEditedAutoSpecCover(it)).map(it => it.sku);
+                    let targetSkus = [];
+                    let isMissingOnly = false;
+                    if (missingSkus.length > 0 && missingSkus.length < this.selectedItems.length) {
+                        targetSkus = missingSkus;
+                        isMissingOnly = true;
+                    } else if (missingSkus.length === 0) {
+                        const regenAll = confirm(
+                            `สินค้าทั้ง ${this.selectedItems.length} รายการในตะกร้ามีรูปปกที่แต่งไว้ครบหมดแล้วครับ\n\nต้องการสร้างปก Auto-Spec ใหม่ทับทั้งหมดอีกครั้งหรือไม่?`
+                        );
+                        if (!regenAll) return;
+                        targetSkus = this.selectedItems.map(i => i.sku).filter(Boolean);
+                    } else {
+                        targetSkus = this.selectedItems.map(i => i.sku).filter(Boolean);
+                    }
+
                     this.batchGeneratingAutoSpec = true;
                     this.batchAutoSpecDoneMsg = '';
                     const seq = this._shopSwitchSeq;
                     const shopId = this.activeShopId || 'shop_1';
                     const shopName = (this.currentShop && this.currentShop.brand_display) || (shopId === 'shop_2' ? 'BigPower Tools' : 'MEGATOOL');
-                    const allSkus = this.selectedItems.map(i => i.sku).filter(Boolean);
-                    const total = allSkus.length;
-                    const chunkSize = 1;
+                    const total = targetSkus.length;
                     let processedTotal = 0;
-                    let failedChunks = 0;
+                    let failedSkus = [];
                     let lastErrStatus = '';
 
-                    try {
-                        for (let i = 0; i < total; i += chunkSize) {
-                            if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) break;
-                            const chunkSkus = allSkus.slice(i, i + chunkSize);
-                            this.batchAutoSpecProgress = `กำลังแต่งปก Ultra-HD (${Math.min(i + chunkSize, total)} / ${total})...`;
-                            let res = null;
-                            for (let attempt = 0; attempt < 3; attempt++) {
-                                try {
-                                    res = await fetch('/api/cart/batch-auto-spec', {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
-                                        body: JSON.stringify({
-                                            shop_id: shopId,
-                                            shop_name: shopName,
-                                            skus: chunkSkus,
-                                            items: i === 0 ? this.selectedItems : undefined,
-                                            force_regenerate: true
-                                        })
-                                    });
-                                    if (res && res.ok) break;
-                                    lastErrStatus = res ? `HTTP ${res.status}` : 'NO_RES';
-                                } catch (netErr) {
-                                    lastErrStatus = 'NET_ERR';
-                                    console.warn('Batch chunk retry:', chunkSkus, netErr);
+                    const runSingleSku = async (sku, idxLabel, totalLabel, sendFullCart = false) => {
+                        this.batchAutoSpecProgress = isMissingOnly
+                            ? `กำลังแต่งปกที่ยังขาด (${idxLabel} / ${totalLabel})...`
+                            : `กำลังแต่งปก Ultra-HD (${idxLabel} / ${totalLabel})...`;
+                        const curItem = (this.selectedItems || []).find(x => x && x.sku === sku);
+                        let res = null;
+                        for (let attempt = 0; attempt < 5; attempt++) {
+                            if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) return 'aborted';
+                            try {
+                                res = await fetch('/api/cart/batch-auto-spec', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json', ...this.getHeaders() },
+                                    body: JSON.stringify({
+                                        shop_id: shopId,
+                                        shop_name: shopName,
+                                        skus: [sku],
+                                        items: sendFullCart ? this.selectedItems : (curItem ? [curItem] : undefined),
+                                        force_regenerate: true
+                                    })
+                                });
+                                if (res && res.ok) break;
+                                lastErrStatus = res ? `HTTP ${res.status}` : 'NO_RES';
+                                if (res && res.status === 429) {
+                                    const ra = res.headers ? parseFloat(res.headers.get('Retry-After')) : NaN;
+                                    const waitMs = (Number.isFinite(ra) && ra > 0) ? Math.min(20000, Math.max(5000, Math.ceil(ra * 1000))) : Math.min(15000, 5000 * (attempt + 1));
+                                    this.batchAutoSpecProgress = `รอจังหวะเซิร์ฟเวอร์ (${Math.round(waitMs / 1000)} วิ)... (${idxLabel}/${totalLabel})`;
+                                    await new Promise(r => setTimeout(r, waitMs));
+                                    continue;
                                 }
-                                if (attempt < 2) {
-                                    await new Promise(r => setTimeout(r, 2000));
-                                }
+                            } catch (netErr) {
+                                lastErrStatus = 'NET_ERR';
+                                console.warn('Batch chunk retry:', sku, netErr);
                             }
-                            if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) break;
-                            if (res && res.ok) {
-                                const data = await res.json();
+                            if (attempt < 4) {
+                                await new Promise(r => setTimeout(r, 2500 * (attempt + 1)));
+                            }
+                        }
+                        if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) return 'aborted';
+                        if (res && res.ok) {
+                            const data = await res.json();
+                            if (Number(data.processed || 0) > 0) {
                                 processedTotal += Number(data.processed || 0);
-                                if (Array.isArray(data.items) && data.items.length > 0) {
-                                    const updatedMap = {};
-                                    for (const uIt of data.items) {
-                                        if (uIt && uIt.sku) updatedMap[uIt.sku] = uIt;
-                                    }
-                                    const chunkSet = new Set(chunkSkus);
+                            }
+                            if (Array.isArray(data.items) && data.items.length > 0) {
+                                const updatedMap = {};
+                                for (const uIt of data.items) {
+                                    if (uIt && uIt.sku) updatedMap[uIt.sku] = uIt;
+                                }
+                                const up = updatedMap[sku];
+                                if (up && (up.cdn_url || up.selected_image)) {
+                                    const rawCov = up.cdn_url || up.selected_image;
+                                    const covWithBust = rawCov.startsWith('/static/covers/') ? `${rawCov.split('?')[0]}?t=${Date.now()}` : rawCov;
                                     this.selectedItems = this.selectedItems.map(cur => {
-                                        if (!chunkSet.has(cur.sku)) return cur;
-                                        const up = updatedMap[cur.sku];
-                                        if (up && (up.cdn_url || up.selected_image)) {
-                                            const cov = up.cdn_url || up.selected_image;
-                                            return {
-                                                ...cur,
-                                                cdn_url: up.cdn_url || null,
-                                                selected_image: cov,
-                                                image: cov,
-                                                all_images: up.all_images || cur.all_images,
-                                                images: up.images || cur.images,
-                                                selected_images: up.selected_images || cur.selected_images,
-                                                use_template: true,
-                                                template_type: 'auto_spec'
-                                            };
-                                        }
-                                        return cur;
+                                        if (!cur || cur.sku !== sku) return cur;
+                                        return {
+                                            ...cur,
+                                            cdn_url: up.cdn_url || null,
+                                            selected_image: rawCov,
+                                            image: covWithBust,
+                                            all_images: up.all_images || cur.all_images,
+                                            images: up.images || cur.images,
+                                            selected_images: up.selected_images || cur.selected_images,
+                                            use_template: true,
+                                            template_type: 'auto_spec'
+                                        };
                                     });
                                     try {
                                         localStorage.setItem('megatool_selected_items', JSON.stringify(this.selectedItems));
                                         localStorage.setItem(`cart_${shopId}`, JSON.stringify(this.selectedItems));
                                     } catch (e) {}
-                                }
-                                if (data.saved_covers && typeof data.saved_covers === 'object') {
-                                    try {
-                                        const scKey = this.getSavedCoversStorageKey(shopId);
-                                        let allSaved = JSON.parse(localStorage.getItem(scKey) || '{}');
-                                        for (const [k, v] of Object.entries(data.saved_covers)) {
-                                            if (Array.isArray(v)) {
-                                                allSaved[k] = this.deduplicateSavedCovers(v);
+                                    if (data.saved_covers && typeof data.saved_covers === 'object') {
+                                        try {
+                                            const scKey = this.getSavedCoversStorageKey(shopId);
+                                            let allSaved = JSON.parse(localStorage.getItem(scKey) || '{}');
+                                            for (const [k, v] of Object.entries(data.saved_covers)) {
+                                                if (Array.isArray(v)) {
+                                                    allSaved[k] = this.deduplicateSavedCovers(v);
+                                                }
                                             }
-                                        }
-                                        localStorage.setItem(scKey, JSON.stringify(allSaved));
-                                    } catch (e) {}
+                                            localStorage.setItem(scKey, JSON.stringify(allSaved));
+                                        } catch (e) {}
+                                    }
+                                    return 'ok';
                                 }
-                            } else {
-                                failedChunks += 1;
-                                console.error('Batch Auto-Spec chunk HTTP error:', res ? res.status : 'NET_ERR', chunkSkus);
+                            }
+                            return 'missed';
+                        }
+                        console.error('Batch Auto-Spec chunk HTTP error:', res ? res.status : 'NET_ERR', sku);
+                        return 'error';
+                    };
+
+                    try {
+                        // Always flush cart to server first so every SKU exists in cart.json before chunk loop starts
+                        await this.saveCartToStorage(true);
+
+                        for (let i = 0; i < total; i++) {
+                            if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) break;
+                            const sku = targetSkus[i];
+                            const st = await runSingleSku(sku, i + 1, total, i === 0);
+                            if (st === 'aborted') break;
+                            if (st !== 'ok') {
+                                failedSkus.push(sku);
+                            }
+                            // Gentle 350ms pacing prevents Render edge HTTP 429 on large 50-90 item carts
+                            if (i + 1 < total) {
+                                await new Promise(r => setTimeout(r, 350));
                             }
                         }
+
+                        // Automatic recovery pass for any SKUs that missed/failed on pass 1
+                        if (failedSkus.length > 0 && seq === this._shopSwitchSeq && (this.activeShopId || 'shop_1') === shopId) {
+                            this.batchAutoSpecProgress = `กำลังเก็บตก ${failedSkus.length} รายการที่ค้าง...`;
+                            await new Promise(r => setTimeout(r, 4000));
+                            const stillFailed = [];
+                            for (let rIdx = 0; rIdx < failedSkus.length; rIdx++) {
+                                if (seq !== this._shopSwitchSeq || (this.activeShopId || 'shop_1') !== shopId) break;
+                                const rSku = failedSkus[rIdx];
+                                const st = await runSingleSku(rSku, rIdx + 1, failedSkus.length, false);
+                                if (st === 'aborted') break;
+                                if (st !== 'ok') stillFailed.push(rSku);
+                                if (rIdx + 1 < failedSkus.length) {
+                                    await new Promise(r => setTimeout(r, 500));
+                                }
+                            }
+                            failedSkus = stillFailed;
+                        }
+
                         if (processedTotal > 0) {
                             for (const it of (this.selectedItems || [])) {
                                 if (it && it.sku && (it.cdn_url || it.selected_image)) {
@@ -6007,14 +6078,16 @@ toggleListedSort(field) {
                             }
                             await this.saveCartToStorage(true);
                         }
-                        if (failedChunks === 0 && processedTotal > 0) {
-                            this.batchAutoSpecDoneMsg = `✅ แต่งปกและบันทึกครบ ${processedTotal} รายการแล้ว!`;
+                        if (failedSkus.length === 0 && processedTotal > 0) {
+                            this.batchAutoSpecDoneMsg = isMissingOnly
+                                ? `✅ เก็บตกแต่งปกครบอีก ${processedTotal} รายการแล้ว!`
+                                : `✅ แต่งปกและบันทึกครบ ${processedTotal} รายการแล้ว!`;
                         } else if (processedTotal > 0) {
-                            this.batchAutoSpecDoneMsg = `⚠️ แต่งปกสำเร็จ ${processedTotal}/${total} รายการ (ลองกดซ้ำสำหรับรายการที่เหลือ)`;
+                            this.batchAutoSpecDoneMsg = `⚠️ แต่งปกสำเร็จ ${processedTotal}/${total} รายการ (เหลืออีก ${failedSkus.length} ตัว กดปุ่มซ้ำเพื่อเก็บตกเฉพาะที่เหลือได้ทันที)`;
                         } else {
                             this.batchAutoSpecDoneMsg = `❌ แต่งปกไม่สำเร็จ${lastErrStatus ? ' (' + lastErrStatus + ')' : ''} กรุณารีเฟรชหน้าเว็บแล้วลองใหม่`;
                         }
-                        setTimeout(() => { this.batchAutoSpecDoneMsg = ''; }, 6000);
+                        setTimeout(() => { this.batchAutoSpecDoneMsg = ''; }, 7000);
                         this.$nextTick(() => lucide.createIcons());
                     } catch (e) {
                         console.error('Batch Auto-Spec error:', e);

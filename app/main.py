@@ -2300,26 +2300,48 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
     sid = req.shop_id or "shop_1"
     s_name = req.shop_name or ("BIGPOWER TOOLS" if sid == "shop_2" else "MEGATOOL")
 
-    cart_data = load_json_store("cart.json", default=lambda: {"shop_1": [], "shop_2": []}, raise_on_corrupt=True)
-    if not isinstance(cart_data, dict):
-        cart_data = {"shop_1": [], "shop_2": []}
+    with get_store_lock("cart.json"):
+        cart_data = load_json_store("cart.json", default=lambda: {"shop_1": [], "shop_2": []}, raise_on_corrupt=True)
+        if not isinstance(cart_data, dict):
+            cart_data = {"shop_1": [], "shop_2": []}
+        if req.items and isinstance(req.items, list) and len(req.items) > 0:
+            if not req.skus or len(req.items) >= len(cart_data.get(sid, [])):
+                cart_data[sid] = req.items
+                save_json_store("cart.json", cart_data)
+            else:
+                # Upsert targeted items without ever overwriting other SKUs in cart.json
+                cur_list = list(cart_data.get(sid, []))
+                by_sku = {it.get("sku"): idx for idx, it in enumerate(cur_list) if isinstance(it, dict) and it.get("sku")}
+                changed_up = False
+                for incoming in req.items:
+                    if not isinstance(incoming, dict) or not incoming.get("sku"):
+                        continue
+                    if incoming["sku"] not in by_sku:
+                        cur_list.append(incoming)
+                        by_sku[incoming["sku"]] = len(cur_list) - 1
+                        changed_up = True
+                if changed_up:
+                    cart_data[sid] = cur_list
+                    save_json_store("cart.json", cart_data)
+        items_snapshot = [dict(it) for it in (cart_data.get(sid, []) or []) if isinstance(it, dict)]
 
-    if req.items and isinstance(req.items, list) and len(req.items) > 0:
-        cart_data[sid] = req.items
-
-    items_list = cart_data.get(sid, [])
-    if not items_list:
+    if not items_snapshot:
         return {"success": True, "processed": 0, "items": [], "saved_covers": _filter_saved_covers_for_shop(_load_saved_covers_db(), sid)}
 
     cust_db = load_json_store("cover_customizations.json", default=dict)
     if not isinstance(cust_db, dict):
         cust_db = {}
 
-    saved_db = _load_saved_covers_db(raise_on_corrupt=True)
-    target_skus = set(req.skus) if req.skus else {it.get("sku") for it in items_list if it.get("sku")}
+    target_skus = set(req.skus) if req.skus else {it.get("sku") for it in items_snapshot if it.get("sku")}
     prefetch_product_details(list(target_skus))
     bg_upload_jobs = []
     fnames_invalidated = []
+    new_cover_entries = {}
+    item_patches = {}
+
+    def _is_edited_cover_url(u_val) -> bool:
+        s = str(u_val or "").lower()
+        return any(tok in s for tok in ("/static/covers/", "iili.io/", "pomf2.lain.la/f/", "pixhost.to/images/", "uguu.se"))
 
     def _process_cart_item(item):
         sku = item.get("sku")
@@ -2333,13 +2355,13 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
             detail = get_product_detail(sku) or {}
             user_ordered_imgs = item.get("custom_image_order") or item.get("all_images")
             if user_ordered_imgs and isinstance(user_ordered_imgs, list) and len(user_ordered_imgs) > 0:
-                raw_user_imgs = [u for u in user_ordered_imgs if u and "/static/covers/" not in str(u) and "iili.io" not in str(u)]
+                raw_user_imgs = [u for u in user_ordered_imgs if u and not _is_edited_cover_url(u)]
                 imgs = raw_user_imgs if raw_user_imgs else extract_product_images(detail)
             else:
                 imgs = extract_product_images(detail)
 
             raw_img = imgs[0] if imgs else (item.get("image") or item.get("selected_image") or "")
-            if "iili.io" in str(raw_img) or "/static/covers/" in str(raw_img):
+            if _is_edited_cover_url(raw_img):
                 if imgs:
                     raw_img = imgs[0]
             if not raw_img:
@@ -2408,30 +2430,27 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
                 "created_at": datetime.now().isoformat()
             }
             sc_batch_key = _saved_cover_key(sku, sid)
-            if sc_batch_key not in saved_db:
-                saved_db[sc_batch_key] = []
-            saved_db[sc_batch_key] = [
-                c for c in saved_db[sc_batch_key]
-                if not (isinstance(c, dict) and c.get("url", "").split("?")[0] == clean_url)
-            ]
-            saved_db[sc_batch_key].insert(0, entry)
-            saved_db[sc_batch_key] = saved_db[sc_batch_key][:15]
+            new_cover_entries[sc_batch_key] = (clean_url, entry)
             bg_upload_jobs.append((out_path, sku, clean_url))
 
-            item["selected_image"] = clean_url
-            item["image"] = clean_url
-            item["cdn_url"] = None
-            item["use_template"] = True
-            item["template_type"] = "auto_spec"
-            item["all_images"] = imgs
-            item["images"] = imgs
             excl_set = set(item.get("excluded_indices") or cust_item.get("excluded_indices") or [])
             extra_angles = [u for i_u, u in enumerate(imgs) if i_u > 0 and i_u not in excl_set][:8]
-            item["selected_images"] = [clean_url] + extra_angles
-            item["custom_model"] = c_model
-            item["custom_category"] = c_cat
-            item["custom_hero_pills"] = c_pills
-            item["custom_spec_cards"] = c_cards
+            patch_fields = {
+                "selected_image": clean_url,
+                "image": clean_url,
+                "cdn_url": None,
+                "use_template": True,
+                "template_type": "auto_spec",
+                "all_images": imgs,
+                "images": imgs,
+                "selected_images": [clean_url] + extra_angles,
+                "custom_model": c_model,
+                "custom_category": c_cat,
+                "custom_hero_pills": c_pills,
+                "custom_spec_cards": c_cards,
+            }
+            item.update(patch_fields)
+            item_patches[sku] = patch_fields
             clear_image_caches()
             gc.collect()
             return True
@@ -2440,16 +2459,42 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
             return False
 
     processed_count = 0
-    for it in items_list:
+    for it in items_snapshot:
         if _process_cart_item(it):
             processed_count += 1
 
     if fnames_invalidated:
         invalidate_cdn_cache(filenames=fnames_invalidated, flush_db=True)
 
-    _save_saved_covers_db(saved_db)
+    # Atomic read-modify-write under store locks so _batch_cdn_worker_loop updates are NEVER overwritten!
+    with get_store_lock("saved_covers.json"):
+        fresh_saved_db = _load_saved_covers_db(raise_on_corrupt=True)
+        for sc_batch_key, (clean_url, entry) in new_cover_entries.items():
+            existing_list = fresh_saved_db.get(sc_batch_key, [])
+            if not isinstance(existing_list, list):
+                existing_list = []
+            existing_list = [
+                c for c in existing_list
+                if not (isinstance(c, dict) and c.get("url", "").split("?")[0] == clean_url)
+            ]
+            existing_list.insert(0, entry)
+            fresh_saved_db[sc_batch_key] = existing_list[:15]
+        if new_cover_entries:
+            clean_db = {k: _deduplicate_sku_covers(v) for k, v in fresh_saved_db.items()}
+            save_json_store("saved_covers.json", clean_db)
+            fresh_saved_db = clean_db
+
     with get_store_lock("cart.json"):
-        save_json_store("cart.json", cart_data)
+        fresh_cart = load_json_store("cart.json", default=lambda: {"shop_1": [], "shop_2": []}, raise_on_corrupt=True)
+        if not isinstance(fresh_cart, dict):
+            fresh_cart = {"shop_1": [], "shop_2": []}
+        fresh_items = fresh_cart.get(sid, [])
+        if item_patches and isinstance(fresh_items, list):
+            for fi in fresh_items:
+                if isinstance(fi, dict) and fi.get("sku") in item_patches:
+                    fi.update(item_patches[fi["sku"]])
+            fresh_cart[sid] = fresh_items
+            save_json_store("cart.json", fresh_cart)
 
     if bg_upload_jobs:
         _enqueue_batch_cdn_uploads(bg_upload_jobs, sid)
@@ -2457,8 +2502,8 @@ def api_batch_auto_spec_cart(req: BatchAutoSpecRequest, user: dict = Depends(req
     return {
         "success": True,
         "processed": processed_count,
-        "items": items_list,
-        "saved_covers": _filter_saved_covers_for_shop(saved_db, sid)
+        "items": fresh_items if isinstance(fresh_items, list) and fresh_items else items_snapshot,
+        "saved_covers": _filter_saved_covers_for_shop(fresh_saved_db, sid)
     }
 
 
