@@ -3271,6 +3271,77 @@
                                     </template>
                                 </div>
                             </div>
+                            <!-- CARD 3.5: BATCH CHUNK EXPORT SELECTOR (Shown when cart has >15 items) -->
+                            <div x-show="selectedItems.length > 15 && exportMode !== 'variations'"
+                                 class="bg-gradient-to-br from-indigo-50/80 to-white border border-indigo-200 rounded-2xl p-3 space-y-2 shadow-2xs">
+                                <div class="flex items-center justify-between gap-1.5">
+                                    <div class="text-xs font-extrabold text-indigo-950 flex items-center space-x-1">
+                                        <span>📦</span>
+                                        <span>แบ่งส่งออกเป็นชุด</span>
+                                    </div>
+                                    <div class="flex items-center space-x-1">
+                                        <template x-for="sz in [20, 25, 30, 0]" :key="'csz_' + sz">
+                                            <button type="button"
+                                                    @click="setExportChunkSize(sz)"
+                                                    :disabled="exporting"
+                                                    :class="exportChunkSize === sz ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'"
+                                                    class="px-1.5 py-0.5 rounded-md border text-[10px] font-bold transition-all cursor-pointer disabled:opacity-50"
+                                                    x-text="sz === 0 ? 'ทั้งหมด' : (sz === 25 ? '25 ★' : sz)">
+                                            </button>
+                                        </template>
+                                    </div>
+                                </div>
+
+                                <template x-if="isBatchChunkingActive()">
+                                    <div class="space-y-2">
+                                        <div class="grid grid-cols-2 gap-1.5">
+                                            <template x-for="ch in getExportChunks()" :key="'chunk_' + ch.index">
+                                                <button type="button"
+                                                        @click="selectExportChunk(ch.index)"
+                                                        :disabled="exporting"
+                                                        :class="getActiveExportChunk()?.index === ch.index
+                                                            ? 'bg-indigo-600 text-white border-indigo-600 ring-2 ring-indigo-200 shadow-xs'
+                                                            : (exportedChunkSigs[ch.sig]
+                                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                                                                : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300')"
+                                                        class="px-2 py-1.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50">
+                                                    <div class="flex items-center justify-between text-[11px] font-extrabold leading-tight">
+                                                        <span x-text="ch.label"></span>
+                                                        <span x-show="exportedChunkSigs[ch.sig]" class="text-[9px] font-bold px-1 rounded"
+                                                              :class="getActiveExportChunk()?.index === ch.index ? 'bg-white/20 text-white' : 'bg-emerald-200/80 text-emerald-900'">✓ ส่งแล้ว</span>
+                                                    </div>
+                                                    <div class="text-[10px] font-mono opacity-85"
+                                                         x-text="'#' + ch.startNum + '–' + ch.endNum + ' (' + ch.items.length + ' SKU)'"></div>
+                                                </button>
+                                            </template>
+                                        </div>
+
+                                        <div class="flex items-center justify-between text-[10.5px] text-indigo-900 bg-white/90 border border-indigo-100 rounded-lg px-2 py-1.5">
+                                            <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none font-semibold">
+                                                <input type="checkbox" x-model="filterCartToActiveChunk"
+                                                       class="rounded text-indigo-600 focus:ring-indigo-500 w-3.5 h-3.5 cursor-pointer">
+                                                <span>แสดงเฉพาะชุดที่เลือก</span>
+                                            </label>
+                                            <span class="font-mono font-bold text-indigo-700"
+                                                  x-text="(getActiveExportChunk()?.listingCount || 0) + ' สินค้า Shopee'"></span>
+                                        </div>
+
+                                        <div class="flex items-center justify-between text-[10px] text-slate-500">
+                                            <span>🔒 ไม่ตัดแบ่งกลุ่มรวมรุ่นข้ามชุด</span>
+                                            <button type="button"
+                                                    @click="removeActiveChunkFromCart()"
+                                                    :disabled="exporting"
+                                                    class="text-rose-600 hover:text-rose-700 hover:underline font-bold cursor-pointer disabled:opacity-40"
+                                                    x-text="'🗑️ ลบเฉพาะ' + (getActiveExportChunk()?.label || 'ชุดนี้')">
+                                            </button>
+                                        </div>
+                                    </div>
+                                </template>
+
+                                <p x-show="!isBatchChunkingActive()" class="text-[10.5px] text-slate-500 leading-snug">
+                                    ส่งออกทั้งหมด <strong x-text="selectedItems.length"></strong> รายการในไฟล์เดียว (แนะนำแบ่งชุดละ <strong>25</strong> หากมีเกิน 30 รายการ)
+                                </p>
+                            </div>
                         </div>
 
                         <!-- CARD 4: EXPORT ACTION BOX (PERMANENTLY PINNED AT BOTTOM - NEVER HIDDEN, ZERO SCROLL) -->
@@ -3294,17 +3365,23 @@
 
                             <!-- Success Download Box -->
                             <div x-show="downloadUrl" class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
-                                <div class="flex items-center justify-between">
-                                    <div class="flex items-center space-x-1.5 text-emerald-800 text-xs font-bold">
-                                        <i data-lucide="check-circle" class="w-4 h-4 text-emerald-600"></i>
-                                        <span>สร้างไฟล์สำเร็จ!</span>
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="flex items-center space-x-1.5 text-emerald-800 text-xs font-bold min-w-0">
+                                        <i data-lucide="check-circle" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+                                        <span class="truncate" x-text="lastExportedChunkLabel ? ('สำเร็จ! ' + lastExportedChunkLabel) : 'สร้างไฟล์สำเร็จ!'"></span>
                                     </div>
                                     <button type="button" @click="downloadExportedExcel()" :disabled="downloadingExport"
-                                            class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow-xs transition-all flex items-center space-x-1 cursor-pointer">
+                                            class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow-xs transition-all flex items-center space-x-1 cursor-pointer shrink-0">
                                         <i data-lucide="download" class="w-3.5 h-3.5"></i>
                                         <span x-text="downloadingExport ? 'กำลังโหลด...' : 'ดาวน์โหลด'"></span>
                                     </button>
                                 </div>
+                                <button type="button"
+                                        x-show="isBatchChunkingActive() && (getActiveExportChunk()?.index ?? 0) + 1 < getExportChunks().length"
+                                        @click="selectExportChunk((getActiveExportChunk()?.index ?? 0) + 1); downloadUrl = null;"
+                                        class="w-full py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold transition-all cursor-pointer">
+                                    <span x-text="'➡️ เลือกชุดถัดไป (ชุดที่ ' + ((getActiveExportChunk()?.index ?? 0) + 2) + '/' + getExportChunks().length + ')'"></span>
+                                </button>
                                 <template x-if="exportWarnings && exportWarnings.length > 0">
                                     <div class="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[10.5px] text-amber-900 space-y-0.5 leading-snug">
                                         <template x-for="(wMsg, wIdx) in exportWarnings" :key="wIdx">
@@ -3319,7 +3396,9 @@
                                     class="w-full py-2.5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-orange-500/25 disabled:opacity-50 flex items-center justify-center space-x-2 transition-all cursor-pointer">
                                 <span x-show="!exporting" class="flex items-center space-x-1.5">
                                     <span>🚀</span>
-                                    <span>สร้างไฟล์ Excel ยิง Shopee</span>
+                                    <span x-text="isBatchChunkingActive() && getActiveExportChunk()
+                                        ? ('สร้างไฟล์ Excel ' + getActiveExportChunk().label + ' (' + getActiveExportChunk().items.length + ' รายการ)')
+                                        : 'สร้างไฟล์ Excel ยิง Shopee'"></span>
                                 </span>
                                 <span x-show="exporting" class="animate-spin">⏳</span>
                                 <span x-show="exporting" x-text="'กำลังประมวลผล (' + exportProgress.current + '/' + exportProgress.total + ')...'"></span>
@@ -3918,6 +3997,11 @@
                 cartCollapsedGroups: {},
                 cartSearchKeyword: '',
                 cartGroupSelectSkus: [],
+                exportChunkSize: 25,
+                activeExportChunkIdx: 0,
+                filterCartToActiveChunk: false,
+                exportedChunkSigs: {},
+                lastExportedChunkLabel: '',
                 showPreviewModal: false,
                 showImageLightbox: false,
                 lightboxImageUrl: null,
@@ -4871,6 +4955,10 @@
                     localStorage.setItem('megatool_active_shop_id', shopId);
                     this.selectedListedSkus = [];
                     this.cartGroupSelectSkus = [];
+                    this.activeExportChunkIdx = 0;
+                    this.filterCartToActiveChunk = false;
+                    this.exportedChunkSigs = {};
+                    this.lastExportedChunkLabel = '';
                     await Promise.all([
                         this.fetchListed(),
                         this.fetchDashboardStats(),
@@ -4922,6 +5010,10 @@
                     } else {
                         this.selectedListedSkus = [];
                     this.cartGroupSelectSkus = [];
+                    this.activeExportChunkIdx = 0;
+                    this.filterCartToActiveChunk = false;
+                    this.exportedChunkSigs = {};
+                    this.lastExportedChunkLabel = '';
                     }
                 },
 
@@ -5047,6 +5139,10 @@
                             this.showCloneModal = false;
                             this.selectedListedSkus = [];
                     this.cartGroupSelectSkus = [];
+                    this.activeExportChunkIdx = 0;
+                    this.filterCartToActiveChunk = false;
+                    this.exportedChunkSigs = {};
+                    this.lastExportedChunkLabel = '';
                             await this.switchShop(this.cloneForm.to_shop_id);
                             if (openCartAfter) {
                                 this.openQueueModal();
@@ -5384,6 +5480,10 @@
                         localStorage.setItem(`megatool_listed_products_backup_${shopId}`, JSON.stringify(localBackup));
                         this.selectedListedSkus = [];
                     this.cartGroupSelectSkus = [];
+                    this.activeExportChunkIdx = 0;
+                    this.filterCartToActiveChunk = false;
+                    this.exportedChunkSigs = {};
+                    this.lastExportedChunkLabel = '';
                         await this.fetchListed();
                         await this.fetchDashboardStats();
                         this.search();
@@ -6627,8 +6727,138 @@ toggleListedSort(field) {
                     this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
                 },
 
+                isBatchChunkingActive() {
+                    const limit = Number(this.exportChunkSize) || 0;
+                    return limit > 0 && this.exportMode !== 'variations' && (this.selectedItems || []).length > limit;
+                },
+
+                getExportChunks() {
+                    const displayBatches = this.getCartDisplayBatches();
+                    if (!displayBatches.length) return [];
+                    const limit = Number(this.exportChunkSize) || 0;
+                    if (limit <= 0 || this.exportMode === 'variations' || (this.selectedItems || []).length <= limit) {
+                        const allItems = [];
+                        for (const b of displayBatches) {
+                            if (b.type === 'single' && b.item) allItems.push(b.item);
+                            else if (b.type === 'group') {
+                                for (const sub of (b.items || [])) {
+                                    if (sub.item) allItems.push(sub.item);
+                                }
+                            }
+                        }
+                        return [{
+                            index: 0,
+                            label: 'ทั้งหมด',
+                            startNum: 1,
+                            endNum: allItems.length,
+                            items: allItems,
+                            batchKeys: displayBatches.map(b => b.key),
+                            listingCount: displayBatches.length,
+                            sig: allItems.map(i => i.sku).join(',')
+                        }];
+                    }
+                    const chunks = [];
+                    let curItems = [];
+                    let curKeys = [];
+                    let curListings = 0;
+                    let cursorStart = 1;
+                    for (const b of displayBatches) {
+                        const bItems = b.type === 'single'
+                            ? (b.item ? [b.item] : [])
+                            : (b.items || []).map(sub => sub.item).filter(Boolean);
+                        if (!bItems.length) continue;
+                        // Never split a variation group across two batches
+                        if (curItems.length > 0 && (curItems.length + bItems.length) > limit) {
+                            const idx = chunks.length;
+                            chunks.push({
+                                index: idx,
+                                label: `ชุดที่ ${idx + 1}`,
+                                startNum: cursorStart,
+                                endNum: cursorStart + curItems.length - 1,
+                                items: curItems,
+                                batchKeys: curKeys,
+                                listingCount: curListings,
+                                sig: curItems.map(i => i.sku).join(',')
+                            });
+                            cursorStart += curItems.length;
+                            curItems = [];
+                            curKeys = [];
+                            curListings = 0;
+                        }
+                        curItems.push(...bItems);
+                        curKeys.push(b.key);
+                        curListings += 1;
+                    }
+                    if (curItems.length > 0) {
+                        const idx = chunks.length;
+                        chunks.push({
+                            index: idx,
+                            label: `ชุดที่ ${idx + 1}`,
+                            startNum: cursorStart,
+                            endNum: cursorStart + curItems.length - 1,
+                            items: curItems,
+                            batchKeys: curKeys,
+                            listingCount: curListings,
+                            sig: curItems.map(i => i.sku).join(',')
+                        });
+                    }
+                    return chunks;
+                },
+
+                getActiveExportChunk() {
+                    const chunks = this.getExportChunks();
+                    if (!chunks.length) return null;
+                    const idx = Math.min(Math.max(0, Number(this.activeExportChunkIdx) || 0), chunks.length - 1);
+                    return chunks[idx];
+                },
+
+                selectExportChunk(idx) {
+                    const chunks = this.getExportChunks();
+                    if (!chunks.length) {
+                        this.activeExportChunkIdx = 0;
+                        return;
+                    }
+                    this.activeExportChunkIdx = Math.min(Math.max(0, Number(idx) || 0), chunks.length - 1);
+                    this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
+                },
+
+                setExportChunkSize(sz) {
+                    this.exportChunkSize = Number(sz) || 0;
+                    this.activeExportChunkIdx = 0;
+                    if (this.exportChunkSize <= 0) {
+                        this.filterCartToActiveChunk = false;
+                    }
+                    this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
+                },
+
+                async removeActiveChunkFromCart() {
+                    const ch = this.getActiveExportChunk();
+                    if (!ch || !ch.items || ch.items.length === 0) return;
+                    const ok = confirm(
+                        `ต้องการลบเฉพาะสินค้าใน "${ch.label}" (#${ch.startNum}–${ch.endNum} จำนวน ${ch.items.length} SKU) ออกจากตะกร้าใช่หรือไม่?\n\n✅ สินค้าชุดอื่นในตะกร้าจะยังคงอยู่ครบ และรูปปก/สเปค/ชื่อ SEO ของชุดนี้ก็ยังเก็บถาวรไว้บน Cloud ครับ`
+                    );
+                    if (!ok) return;
+                    const removeSet = new Set(ch.items.map(i => i.sku));
+                    this.selectedItems = this.selectedItems.filter(i => !removeSet.has(i.sku));
+                    this.cartGroupSelectSkus = (this.cartGroupSelectSkus || []).filter(s => !removeSet.has(s));
+                    const nextChunks = this.getExportChunks();
+                    if (this.activeExportChunkIdx >= nextChunks.length) {
+                        this.activeExportChunkIdx = Math.max(0, nextChunks.length - 1);
+                    }
+                    this.syncParentTitleIfNeeded();
+                    await this.saveCartToStorage(true);
+                    this.$nextTick(() => { if (window.lucide) lucide.createIcons(); });
+                },
+
                 getFilteredCartBatches() {
-                    const batches = this.getCartDisplayBatches();
+                    let batches = this.getCartDisplayBatches();
+                    if (this.filterCartToActiveChunk && this.isBatchChunkingActive()) {
+                        const activeChunk = this.getActiveExportChunk();
+                        if (activeChunk && Array.isArray(activeChunk.batchKeys)) {
+                            const keySet = new Set(activeChunk.batchKeys);
+                            batches = batches.filter(b => keySet.has(b.key));
+                        }
+                    }
                     const q = (this.cartSearchKeyword || '').trim().toLowerCase();
                     if (!q) return batches;
                     return batches.filter(batch => {
@@ -7408,6 +7638,10 @@ toggleListedSort(field) {
                     if (confirm('คุณต้องการล้างสินค้าทั้งหมดออกจากตะกร้าใช่หรือไม่?\n\n✅ ไม่ต้องห่วง: รูปปกที่แต่งไว้ สเปคปก ลำดับรูป และชื่อ SEO ที่แก้ไขไว้ทั้งหมดจะยังถูกเก็บติดไว้กับสินค้าแต่ละตัวบน Cloud ถาวร เมื่อหยิบสินค้าเดิมเข้าตะกร้าใหม่ระบบจะดึงกลับมาให้ทันทีครับ')) {
                         this.selectedItems = [];
                         this.cartGroupSelectSkus = [];
+                        this.activeExportChunkIdx = 0;
+                        this.filterCartToActiveChunk = false;
+                        this.exportedChunkSigs = {};
+                        this.lastExportedChunkLabel = '';
                         this.groupParentTitle = '';
                         this.comparisonCardUrl = null;
                         await this.saveCartToStorage(true);
@@ -9620,9 +9854,16 @@ toggleListedSort(field) {
                         }
 
                         const effMode = this.exportMode || 'smart_mixed';
-                        const isVar = (effMode === 'variations' && this.selectedItems.length > 1);
+                        const allChunks = this.getExportChunks();
+                        const activeChunk = this.getActiveExportChunk();
+                        const useChunk = this.isBatchChunkingActive() && activeChunk && activeChunk.items && activeChunk.items.length > 0;
+                        const targetItems = useChunk ? activeChunk.items : this.selectedItems;
+                        const isVar = (effMode === 'variations' && targetItems.length > 1);
+                        const chunkTag = useChunk ? `_Batch${activeChunk.index + 1}of${allChunks.length}` : '';
+                        const chunkLabelForDone = useChunk ? `${activeChunk.label}/${allChunks.length} (${targetItems.length} รายการ)` : '';
+                        const chunkSigForDone = (activeChunk && activeChunk.sig) ? activeChunk.sig : '';
                         const payload = {
-                            items: this.selectedItems.map(item => {
+                            items: targetItems.map(item => {
                                 const sUrl = this.getCartItemShopeeUrl(item);
                                 const gId = this.getCartItemGroupId(item);
                                 const cleanCdn = (item.cdn_url && !String(item.cdn_url).toLowerCase().includes('uguu.se')) ? item.cdn_url : '';
@@ -9665,10 +9906,11 @@ toggleListedSort(field) {
                             variation_group_name: this.groupVariationTierName || "รุ่นสินค้า",
                             comparison_card_url: ((isVar || effMode === 'smart_mixed') && this.includeComparisonCard) ? (this.comparisonCardUrl || undefined) : undefined,
                             include_comparison: this.includeComparisonCard,
-                            filename: `Shopee_Mass_Upload_${effMode}_${Date.now()}.xlsx`
+                            filename: `Shopee_Mass_Upload_${effMode}${chunkTag}_${Date.now()}.xlsx`
                         };
 
-                        this.exportProgress = { current: 0, total: this.selectedItems.length, percent: 0, sku: '' };
+                        this.lastExportedChunkLabel = '';
+                        this.exportProgress = { current: 0, total: targetItems.length, percent: 0, sku: '' };
                         const res = await fetch('/api/export', {
                             method: 'POST',
                             headers: {
@@ -9729,6 +9971,10 @@ toggleListedSort(field) {
                                                 this._exportPollTimer = null;
                                                 this.downloadUrl = pData.download_url || '/api/download-export/latest-file';
                                                 this.exportWarnings = Array.isArray(pData.warnings) ? pData.warnings : [];
+                                                if (chunkSigForDone) {
+                                                    this.exportedChunkSigs = { ...(this.exportedChunkSigs || {}), [chunkSigForDone]: true };
+                                                }
+                                                this.lastExportedChunkLabel = chunkLabelForDone;
                                                 this.exporting = false;
                                                 this.$nextTick(() => lucide.createIcons());
                                                 if (this._lastAutoDownloadedTaskId !== taskId) {
