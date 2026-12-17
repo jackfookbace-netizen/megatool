@@ -290,10 +290,17 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
                                 hd_scale=2,
                             )
                         else:
-                            from app.image_service import fetch_image_safe
+                            from app.image_service import fetch_image_safe, _save_jpeg_atomic
                             im_raw = fetch_image_safe(src_img_url)
-                            im_raw.convert('RGB').save(local_raw_path, 'JPEG', quality=92)
-                            im_raw.close()
+                            try:
+                                im_rgb = im_raw if im_raw.mode == 'RGB' else im_raw.convert('RGB')
+                                try:
+                                    _save_jpeg_atomic(im_rgb, local_raw_path, quality=86)
+                                finally:
+                                    if im_rgb is not im_raw:
+                                        im_rgb.close()
+                            finally:
+                                im_raw.close()
                     else:
                         specs = (matched_entry.get("specs") if isinstance(matched_entry, dict) else None) or {}
                         if not specs:
@@ -369,10 +376,15 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
             return (img_idx, cached_cdn)
         try:
             if not os.path.exists(local_raw_path):
-                from app.image_service import fetch_image_safe
+                from app.image_service import fetch_image_safe, _save_jpeg_atomic
                 im = fetch_image_safe(raw_str)
                 try:
-                    im.convert('RGB').save(local_raw_path, 'JPEG', quality=92)
+                    im_rgb = im if im.mode == 'RGB' else im.convert('RGB')
+                    try:
+                        _save_jpeg_atomic(im_rgb, local_raw_path, quality=86)
+                    finally:
+                        if im_rgb is not im:
+                            im_rgb.close()
                 finally:
                     im.close()
 

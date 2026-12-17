@@ -493,13 +493,14 @@ def draw_vector_shield(canvas, cx, cy, size=52, fill_color=(239, 28, 37)):
     down = im.resize((real_size, real_size), Image.Resampling.LANCZOS)
     canvas.paste(down, (real_cx - real_size // 2, real_cy - real_size // 2), down)
 
-def _save_jpeg_atomic(img_rgb, output_path, quality=98):
-    """Writes JPEG atomically via temp file + os.replace so concurrent readers NEVER see a half-written/corrupt cover."""
+def _save_jpeg_atomic(img_rgb, output_path, quality=86):
+    """Writes crisp baseline JPEG atomically via temp file + os.replace (~500KB at 2400x2400, zero progressive RAM spike)."""
     abs_out = os.path.abspath(output_path)
     os.makedirs(os.path.dirname(abs_out), exist_ok=True)
     tmp_path = f"{abs_out}.{threading.get_ident()}.{int(time.time() * 1000)}.tmp"
+    eff_q = min(max(int(quality or 86), 70), 86)
     try:
-        img_rgb.save(tmp_path, "JPEG", quality=quality, subsampling=0, optimize=True)
+        img_rgb.save(tmp_path, "JPEG", quality=eff_q, subsampling=2, optimize=True)
         os.replace(tmp_path, abs_out)
     finally:
         if os.path.exists(tmp_path):
@@ -964,6 +965,7 @@ def _generate_auto_spec_cover_impl(
         except Exception:
             pass
     gc.collect()
+    _trim_linux_heap()
     return output_path
 
 
@@ -1515,6 +1517,7 @@ def _generate_standard_cover_impl(
         except Exception:
             pass
     gc.collect()
+    _trim_linux_heap()
     return output_path
 
 
@@ -1773,46 +1776,57 @@ def _upload_to_pixhost(filename: str, img_bytes: bytes, timeout: int = 18):
 
 def _prepare_shopee_jpeg_bytes(image_path: str, max_bytes: int = 580_000, hard_max_bytes: int = 1_850_000) -> bytes:
     """
-    Prepares crisp progressive JPEG bytes targeting <= max_bytes (~580KB, ~2x faster for Shopee's
+    Prepares crisp baseline JPEG bytes targeting <= max_bytes (~580KB, ~2x faster for Shopee's
     mass-upload fetcher to download) while ALWAYS preserving exact pixel dimensions (full 2400x2400
-    Ultra-HD — NEVER downscales!) and maintaining a crisp visual quality floor (q>=74) unless
-    required to stay under Shopee's hard 2MB limit (hard_max_bytes).
+    Ultra-HD — NEVER downscales!) and strictly guarding RAM under PIL_RENDER_SEMAPHORE +
+    _trim_linux_heap() so Render 512MB RAM NEVER OOMs during concurrent batch exports.
     """
     file_size = os.path.getsize(image_path)
     if file_size <= max_bytes:
         with open(image_path, 'rb') as f:
             return f.read()
 
-    # Keep exact pixel dimensions (2400x2400 Ultra-HD — NEVER downscale!)
-    with Image.open(image_path) as im_opt:
-        rgb_im = im_opt.convert('RGB')
+    # Serialize 2400x2400 Pillow decode/encode under PIL_RENDER_SEMAPHORE (never overlap generate_cover on 512MB RAM!)
+    # Use baseline JPEG (NO progressive=True!) to avoid libjpeg's ~60MB multi-scan DCT C heap buffer!
+    with PIL_RENDER_SEMAPHORE:
+        rgb_im = None
+        need_close_rgb = False
         try:
-            best_bytes = None
-            # Pass 1: Crisp visual quality range (q=86..74) targeting fast <=580KB Shopee downloads
-            for q in (86, 84, 82, 78, 74):
-                buf = io.BytesIO()
-                rgb_im.save(buf, format="JPEG", quality=q, optimize=True, progressive=True, subsampling=2)
-                candidate = buf.getvalue()
-                best_bytes = candidate
-                if len(candidate) <= max_bytes:
-                    return candidate
-            # Never degrade below q=74 if already safely under Shopee's 2MB hard limit!
-            if best_bytes is not None and len(best_bytes) <= hard_max_bytes:
+            with Image.open(image_path) as im_opt:
+                if im_opt.mode == 'RGB':
+                    rgb_im = im_opt
+                else:
+                    rgb_im = im_opt.convert('RGB')
+                    need_close_rgb = True
+                best_bytes = None
+                # Pass 1: Crisp visual quality range (q=86..74) targeting fast <=580KB Shopee downloads
+                for q in (86, 82, 78, 74):
+                    buf = io.BytesIO()
+                    rgb_im.save(buf, format="JPEG", quality=q, optimize=True, subsampling=2)
+                    candidate = buf.getvalue()
+                    best_bytes = candidate
+                    if len(candidate) <= max_bytes:
+                        return candidate
+                # Never degrade below q=74 if already safely under Shopee's 2MB hard limit!
+                if best_bytes is not None and len(best_bytes) <= hard_max_bytes:
+                    return best_bytes
+                # Pass 2: Emergency squeeze only if >1.85MB (Shopee's 2MB hard limit)
+                for q in (68, 60, 50, 40, 30, 22):
+                    buf = io.BytesIO()
+                    rgb_im.save(buf, format="JPEG", quality=q, optimize=True, subsampling=2)
+                    candidate = buf.getvalue()
+                    best_bytes = candidate
+                    if len(candidate) <= hard_max_bytes:
+                        return candidate
                 return best_bytes
-            # Pass 2: Emergency squeeze only if >1.85MB (Shopee's 2MB hard limit)
-            for q in (68, 60, 52, 44, 36, 28, 22):
-                buf = io.BytesIO()
-                rgb_im.save(buf, format="JPEG", quality=q, optimize=True, progressive=True, subsampling=2)
-                candidate = buf.getvalue()
-                best_bytes = candidate
-                if len(candidate) <= hard_max_bytes:
-                    return candidate
-            return best_bytes
         finally:
-            try:
-                rgb_im.close()
-            except Exception:
-                pass
+            if need_close_rgb and rgb_im is not None:
+                try:
+                    rgb_im.close()
+                except Exception:
+                    pass
+            gc.collect()
+            _trim_linux_heap()
 
 
 def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeout_override=None):
