@@ -1705,6 +1705,69 @@ def test_cart_cover_precedence_manual_override_beats_saved_cover(client, auth_he
         assert by_sku[sku_c]["selected_image"] == "https://shop.ktw.co.th/c1.jpg"
 
 
+def test_prepare_shopee_jpeg_bytes_preserves_2400x2400_under_580kb(tmp_path):
+    """Shopee CDN upload optimizer MUST compress realistic 2400x2400 product JPEGs to <=580KB
+    for fast Shopee ingestion while NEVER downscaling below full 2400x2400 Ultra-HD pixels."""
+    from PIL import Image, ImageDraw
+    # Realistic product photo layout: white studio background + colorful centered product + border frame
+    im = Image.new("RGB", (2400, 2400), (255, 255, 255))
+    draw = ImageDraw.Draw(im)
+    draw.rectangle([0, 0, 2399, 2399], outline=(210, 25, 25), width=40)
+    draw.rectangle([0, 2100, 2399, 2399], fill=(20, 35, 70))
+    for i in range(420, 1960, 16):
+        draw.rectangle([i, 420, i + 10, 1960], fill=((i * 5) % 240, (i * 9) % 240, (i * 13) % 240))
+    big_path = tmp_path / "hd_2400_product.jpg"
+    im.save(big_path, "JPEG", quality=96, subsampling=0)
+    raw_size = big_path.stat().st_size
+    assert raw_size > 650_000, f"Expected >650KB input fixture, got {raw_size}"
+
+    out_bytes = image_service._prepare_shopee_jpeg_bytes(str(big_path), max_bytes=580_000)
+    assert len(out_bytes) <= 580_000, f"Expected <=580KB optimized JPEG, got {len(out_bytes)}"
+    assert len(out_bytes) < raw_size
+    with Image.open(io.BytesIO(out_bytes)) as out_im:
+        assert out_im.size == (2400, 2400), f"Must preserve exact 2400x2400 resolution, got {out_im.size}"
+        assert out_im.format == "JPEG"
+
+
+def test_upload_to_cdn_round_robin_fallback_and_imgbb_tier(tmp_path):
+    """When Freeimage is cooling down, upload_to_cdn balances fallback load across pomf2 & pixhost
+    so Shopee never gets bottlenecked on a single origin, and uses i.ibb.co when IMGBB_API_KEY is set."""
+    import time
+    p1 = tmp_path / "rr_1.jpg"
+    p2 = tmp_path / "rr_2.jpg"
+    p3 = tmp_path / "rr_3.jpg"
+    for p in (p1, p2, p3):
+        _make_sample_pil_image((400, 400)).save(p, "JPEG", quality=90)
+
+    image_service._CDN_COOLDOWN_UNTIL = time.time() + 60.0
+    image_service._POMF2_COOLDOWN_UNTIL = 0.0
+    image_service._FALLBACK_RR_COUNTER = 0
+    try:
+        with patch.dict(os.environ, {"IMGBB_API_KEY": ""}, clear=False), \
+             patch.object(image_service, "_upload_to_pomf2", return_value="https://pomf2.lain.la/f/rr_a.jpg") as m_pomf, \
+             patch.object(image_service, "_upload_to_pixhost", return_value="https://img3.pixhost.to/images/1/rr_b.jpg") as m_pix:
+            u1 = image_service.upload_to_cdn(str(p1), force=True, fast_fail=True)
+            u2 = image_service.upload_to_cdn(str(p2), force=True, fast_fail=True)
+            assert {u1, u2} == {"https://pomf2.lain.la/f/rr_a.jpg", "https://img3.pixhost.to/images/1/rr_b.jpg"}
+            assert m_pomf.call_count == 1
+            assert m_pix.call_count == 1
+
+        # With optional IMGBB_API_KEY set -> routes to Cloudflare i.ibb.co before fallback
+        with patch.dict(os.environ, {"IMGBB_API_KEY": "fake_key_123"}, clear=False), \
+             patch.object(image_service, "_upload_to_imgbb", return_value="https://i.ibb.co/abc123/rr_3.jpg") as m_ibb, \
+             patch.object(image_service, "_upload_to_pomf2") as m_pomf2:
+            u3 = image_service.upload_to_cdn(str(p3), force=True, fast_fail=True)
+            assert u3 == "https://i.ibb.co/abc123/rr_3.jpg"
+            assert m_ibb.called
+            assert not m_pomf2.called
+            assert image_service._is_trusted_permanent_cdn_url(u3) is True
+    finally:
+        image_service._CDN_COOLDOWN_UNTIL = 0.0
+        image_service._POMF2_COOLDOWN_UNTIL = 0.0
+        image_service._CDN_FAIL_STREAK = 0
+
+
+
 
 
 

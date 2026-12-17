@@ -1527,6 +1527,10 @@ _CDN_FAIL_STREAK = 0
 _CDN_COOLDOWN_UNTIL = 0.0
 _FREEIMAGE_PACING_LOCK = threading.Lock()
 _LAST_FREEIMAGE_UPLOAD_TS = 0.0
+_POMF2_COOLDOWN_UNTIL = 0.0
+_POMF2_PACING_LOCK = threading.Lock()
+_LAST_POMF2_UPLOAD_TS = 0.0
+_FALLBACK_RR_COUNTER = 0
 
 
 def _init_cdn_cache():
@@ -1652,7 +1656,12 @@ def _is_trusted_permanent_cdn_url(url: str) -> bool:
     ul = u.lower()
     if "uguu.se" in ul or "onrender.com" in ul:
         return False
-    return ("iili.io/" in ul) or ("pomf2.lain.la/f/" in ul) or ("pixhost.to/images/" in ul)
+    return (
+        ("iili.io/" in ul)
+        or ("i.ibb.co/" in ul)
+        or ("pomf2.lain.la/f/" in ul)
+        or ("pixhost.to/images/" in ul)
+    )
 
 
 def get_cached_cdn_url(filename: str):
@@ -1668,9 +1677,49 @@ def get_cached_cdn_url(filename: str):
     return None
 
 
+def _upload_to_imgbb(filename: str, img_bytes: bytes, timeout: int = 18):
+    """Optional Tier-1B Cloudflare CDN (i.ibb.co) when IMGBB_API_KEY env var is configured."""
+    api_key = (os.environ.get("IMGBB_API_KEY") or "").strip()
+    if not api_key:
+        return None
+    try:
+        r = _IMG_HTTP_SESSION.post(
+            "https://api.imgbb.com/1/upload",
+            data={"key": api_key, "name": os.path.splitext(filename)[0]},
+            files={"image": (filename, io.BytesIO(img_bytes), "image/jpeg")},
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+            },
+            timeout=(6, timeout),
+        )
+        if r.status_code == 200:
+            data = r.json()
+            direct_url = str((data.get("data") or {}).get("url") or "").strip()
+            if direct_url and "i.ibb.co/" in direct_url.lower():
+                return direct_url
+        else:
+            print(f"imgbb upload HTTP {r.status_code}: {r.text[:140]}")
+    except Exception as e:
+        print(f"imgbb upload failed: {e}")
+    return None
+
+
 def _upload_to_pomf2(filename: str, img_bytes: bytes, timeout: int = 18):
     """Tier-2 permanent global direct-JPEG CDN (pomf2.lain.la — verified 200 image/jpeg 2400x2400 in Thailand & globally)."""
+    global _POMF2_COOLDOWN_UNTIL, _LAST_POMF2_UPLOAD_TS
+    with _CACHE_LOCK:
+        if time.time() < _POMF2_COOLDOWN_UNTIL:
+            return None
     try:
+        # Gentle 0.40s spacing so concurrent export workers do not trip pomf2's burst rate limiter
+        with _POMF2_PACING_LOCK:
+            now_ts = time.time()
+            gap = 0.40 - (now_ts - _LAST_POMF2_UPLOAD_TS)
+            if gap > 0:
+                time.sleep(gap)
+            _LAST_POMF2_UPLOAD_TS = time.time()
+
         r = _IMG_HTTP_SESSION.post(
             "https://pomf2.lain.la/upload.php",
             files={"files[]": (filename, io.BytesIO(img_bytes), "image/jpeg")},
@@ -1684,6 +1733,10 @@ def _upload_to_pomf2(filename: str, img_bytes: bytes, timeout: int = 18):
                 u = str(files_list[0].get("url") or "").strip()
                 if u.startswith("https://pomf2.lain.la/f/"):
                     return u
+        elif r.status_code in (429, 502, 503, 504):
+            with _CACHE_LOCK:
+                _POMF2_COOLDOWN_UNTIL = time.time() + 35.0
+            print(f"pomf2.lain.la HTTP {r.status_code} -> cooling down 35s (using pixhost)")
         else:
             print(f"pomf2.lain.la upload HTTP {r.status_code}: {r.text[:140]}")
     except Exception as e:
@@ -1718,40 +1771,61 @@ def _upload_to_pixhost(filename: str, img_bytes: bytes, timeout: int = 18):
     return None
 
 
-def _prepare_shopee_jpeg_bytes(image_path: str, max_bytes: int = 1_900_000) -> bytes:
-    """Prepares JPEG bytes strictly <= max_bytes (Shopee 2MB limit) while ALWAYS preserving full 2400x2400 resolution."""
+def _prepare_shopee_jpeg_bytes(image_path: str, max_bytes: int = 580_000, hard_max_bytes: int = 1_850_000) -> bytes:
+    """
+    Prepares crisp progressive JPEG bytes targeting <= max_bytes (~580KB, ~2x faster for Shopee's
+    mass-upload fetcher to download) while ALWAYS preserving exact pixel dimensions (full 2400x2400
+    Ultra-HD — NEVER downscales!) and maintaining a crisp visual quality floor (q>=74) unless
+    required to stay under Shopee's hard 2MB limit (hard_max_bytes).
+    """
     file_size = os.path.getsize(image_path)
     if file_size <= max_bytes:
         with open(image_path, 'rb') as f:
             return f.read()
 
-    # Keep exact pixel dimensions (2400x2400 Ultra-HD — NEVER downscale!) and step JPEG quality until <= max_bytes
+    # Keep exact pixel dimensions (2400x2400 Ultra-HD — NEVER downscale!)
     with Image.open(image_path) as im_opt:
         rgb_im = im_opt.convert('RGB')
-        best_bytes = None
-        for q in (90, 85, 80, 75, 70, 65, 58, 50, 42, 35, 28, 22):
-            buf = io.BytesIO()
-            save_kwargs = {"format": "JPEG", "quality": q, "optimize": True, "progressive": True}
-            if q <= 75:
-                save_kwargs["subsampling"] = 2
-            rgb_im.save(buf, **save_kwargs)
-            candidate = buf.getvalue()
-            best_bytes = candidate
-            if len(candidate) <= max_bytes:
-                return candidate
-        return best_bytes
+        try:
+            best_bytes = None
+            # Pass 1: Crisp visual quality range (q=86..74) targeting fast <=580KB Shopee downloads
+            for q in (86, 84, 82, 78, 74):
+                buf = io.BytesIO()
+                rgb_im.save(buf, format="JPEG", quality=q, optimize=True, progressive=True, subsampling=2)
+                candidate = buf.getvalue()
+                best_bytes = candidate
+                if len(candidate) <= max_bytes:
+                    return candidate
+            # Never degrade below q=74 if already safely under Shopee's 2MB hard limit!
+            if best_bytes is not None and len(best_bytes) <= hard_max_bytes:
+                return best_bytes
+            # Pass 2: Emergency squeeze only if >1.85MB (Shopee's 2MB hard limit)
+            for q in (68, 60, 52, 44, 36, 28, 22):
+                buf = io.BytesIO()
+                rgb_im.save(buf, format="JPEG", quality=q, optimize=True, progressive=True, subsampling=2)
+                candidate = buf.getvalue()
+                best_bytes = candidate
+                if len(candidate) <= hard_max_bytes:
+                    return candidate
+            return best_bytes
+        finally:
+            try:
+                rgb_im.close()
+            except Exception:
+                pass
 
 
 def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeout_override=None):
     """
-    3-Tier Permanent Global CDN Waterfall for Shopee 2400x2400 Ultra-HD images:
-      Tier 1: Freeimage.host (iili.io — Cloudflare CDN)
-      Tier 2: pomf2.lain.la (permanent direct image/jpeg, zero API key quota)
-      Tier 3: api.pixhost.to (permanent direct image/jpeg, zero API key quota)
-    All 3 return verified permanent HTTPS direct image/jpeg URLs reachable by Shopee Thailand,
-    cached permanently in Neon-backed cdn_cache.json. NEVER uses uguu.se (DNS-blocked in TH).
+    Multi-Tier Permanent Global CDN Waterfall for Shopee 2400x2400 Ultra-HD images:
+      Tier 1A: Freeimage.host (iili.io — Cloudflare CDN, ~200ms, auto-recovers after 45s cooldown)
+      Tier 1B: ImgBB (i.ibb.co — Cloudflare CDN, auto-enabled when IMGBB_API_KEY env is set)
+      Tier 2/3: Load-balanced round-robin between pomf2.lain.la & api.pixhost.to (both verified
+                permanent direct image/jpeg on Shopee) so no single origin gets overloaded!
+    All images are optimized to <=580KB progressive JPEG while keeping full 2400x2400 resolution,
+    cutting Shopee mass-upload download time in half and preventing per-row download timeouts.
     """
-    global _CDN_FAIL_STREAK, _CDN_COOLDOWN_UNTIL, _LAST_FREEIMAGE_UPLOAD_TS
+    global _CDN_FAIL_STREAK, _CDN_COOLDOWN_UNTIL, _LAST_FREEIMAGE_UPLOAD_TS, _FALLBACK_RR_COUNTER
 
     if not os.path.exists(image_path):
         print(f"upload_to_cdn: File not found: {image_path}")
@@ -1776,16 +1850,16 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
         'Accept': 'application/json'
     }
 
-    # Prepare bytes once: keep full 2400x2400 resolution, <=1.25MB for fast reliable CDN uploads
+    # Prepare bytes once: keep FULL 2400x2400 resolution, optimize to <=580KB (~2x faster for Shopee & Render!)
     try:
-        upload_bytes = _prepare_shopee_jpeg_bytes(image_path, max_bytes=1_250_000)
+        upload_bytes = _prepare_shopee_jpeg_bytes(image_path, max_bytes=580_000)
     except Exception as prep_err:
         print(f"upload_to_cdn: failed preparing bytes for {image_path}: {prep_err}")
         return None
     if not upload_bytes:
         return None
 
-    # Tier 1: Freeimage.host (iili.io) — skip temporarily if Freeimage rate-limited Render's shared IP!
+    # Tier 1A: Freeimage.host (iili.io — Cloudflare CDN) — skip temporarily if Freeimage rate-limited Render's IP
     with _CACHE_LOCK:
         in_freeimage_cooldown = bool(time.time() < _CDN_COOLDOWN_UNTIL)
 
@@ -1793,10 +1867,10 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
         tier1_attempts = min(eff_retries, 2) if fast_fail else eff_retries
         for attempt in range(tier1_attempts):
             try:
-                # Gentle 0.30s spacing across concurrent threads to avoid Freeimage bursts
+                # Gentle 0.55s spacing across concurrent threads to stay under Freeimage's burst rate limit
                 with _FREEIMAGE_PACING_LOCK:
                     now_ts = time.time()
-                    gap = 0.30 - (now_ts - _LAST_FREEIMAGE_UPLOAD_TS)
+                    gap = 0.55 - (now_ts - _LAST_FREEIMAGE_UPLOAD_TS)
                     if gap > 0:
                         time.sleep(gap)
                     _LAST_FREEIMAGE_UPLOAD_TS = time.time()
@@ -1820,17 +1894,24 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
                     else:
                         print(f"Freeimage upload attempt {attempt+1} unexpected payload:", str(data)[:160])
                 elif r.status_code == 429:
-                    # Render's shared IP hit Freeimage's hourly quota -> immediately switch to Tier 2/3 for 2 minutes!
+                    # Respect Retry-After header when provided (clamped 15..60s), default 45s so long batches recover!
+                    cooldown_sec = 45.0
+                    try:
+                        ra = float(r.headers.get("Retry-After", ""))
+                        if ra > 0:
+                            cooldown_sec = max(15.0, min(60.0, ra))
+                    except Exception:
+                        pass
                     with _CACHE_LOCK:
-                        _CDN_COOLDOWN_UNTIL = time.time() + 120.0
-                    print("[upload_to_cdn] Freeimage HTTP 429 -> switching to Tier-2/3 permanent CDN (pomf2/pixhost) for 120s")
+                        _CDN_COOLDOWN_UNTIL = time.time() + cooldown_sec
+                    print(f"[upload_to_cdn] Freeimage HTTP 429 -> switching to fallback CDNs for {cooldown_sec:.0f}s")
                     break
                 elif r.status_code in (400, 403, 413):
-                    print(f"Freeimage upload rejected HTTP {r.status_code} (switching to Tier-2/3):", r.text[:160])
+                    print(f"Freeimage upload rejected HTTP {r.status_code} (switching to fallback CDNs):", r.text[:160])
                     with _CACHE_LOCK:
                         _CDN_FAIL_STREAK += 1
                         if _CDN_FAIL_STREAK >= 2:
-                            _CDN_COOLDOWN_UNTIL = time.time() + 120.0
+                            _CDN_COOLDOWN_UNTIL = time.time() + 45.0
                     break
                 else:
                     print(f"Freeimage upload attempt {attempt+1} HTTP {r.status_code}:", r.text[:160])
@@ -1842,26 +1923,46 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
         with _CACHE_LOCK:
             _CDN_FAIL_STREAK += 1
             if _CDN_FAIL_STREAK >= 2:
-                _CDN_COOLDOWN_UNTIL = time.time() + 120.0
-                print("[upload_to_cdn] Freeimage failed 2x -> switching to Tier-2/3 permanent CDN (pomf2/pixhost) for 120s")
+                _CDN_COOLDOWN_UNTIL = time.time() + 45.0
+                print("[upload_to_cdn] Freeimage failed 2x -> switching to fallback CDNs for 45s")
 
-    # Tier 2: pomf2.lain.la (permanent global direct image/jpeg)
-    for t2_try in range(2):
-        pomf_url = _upload_to_pomf2(cache_key, upload_bytes, timeout=18)
-        if _is_trusted_permanent_cdn_url(pomf_url):
-            _save_cdn_cache_threadsafe(cache_key, pomf_url)
-            return pomf_url
-        if t2_try == 0:
-            time.sleep(0.5)
+    # Tier 1B: Optional ImgBB (i.ibb.co — Cloudflare CDN) when IMGBB_API_KEY is configured
+    if os.environ.get("IMGBB_API_KEY"):
+        ibb_url = _upload_to_imgbb(cache_key, upload_bytes, timeout=req_timeout)
+        if _is_trusted_permanent_cdn_url(ibb_url):
+            _save_cdn_cache_threadsafe(cache_key, ibb_url)
+            return ibb_url
 
-    # Tier 3: api.pixhost.to (permanent global direct image/jpeg)
-    for t3_try in range(2):
-        pix_url = _upload_to_pixhost(cache_key, upload_bytes, timeout=18)
-        if _is_trusted_permanent_cdn_url(pix_url):
-            _save_cdn_cache_threadsafe(cache_key, pix_url)
-            return pix_url
-        if t3_try == 0:
-            time.sleep(0.5)
+    # Tier 2/3: Round-robin across pomf2.lain.la & api.pixhost.to so Shopee downloads are spread evenly
+    # instead of piling 150+ concurrent requests onto a single origin server!
+    with _CACHE_LOCK:
+        rr_idx = _FALLBACK_RR_COUNTER
+        _FALLBACK_RR_COUNTER += 1
+        pomf_ready = bool(time.time() >= _POMF2_COOLDOWN_UNTIL)
+
+    if not pomf_ready:
+        fallback_order = ("pixhost",)
+    elif rr_idx % 2 == 0:
+        fallback_order = ("pomf2", "pixhost")
+    else:
+        fallback_order = ("pixhost", "pomf2")
+
+    for provider in fallback_order:
+        for attempt_fb in range(2):
+            if provider == "pomf2":
+                fb_url = _upload_to_pomf2(cache_key, upload_bytes, timeout=18)
+            else:
+                fb_url = _upload_to_pixhost(cache_key, upload_bytes, timeout=18)
+            if _is_trusted_permanent_cdn_url(fb_url):
+                _save_cdn_cache_threadsafe(cache_key, fb_url)
+                return fb_url
+            # If pomf2 just entered cooldown, immediately try pixhost instead of retrying
+            if provider == "pomf2":
+                with _CACHE_LOCK:
+                    if time.time() < _POMF2_COOLDOWN_UNTIL:
+                        break
+            if attempt_fb == 0:
+                time.sleep(0.4)
 
     return None
 
@@ -1882,6 +1983,7 @@ _ALLOWED_REMOTE_IMAGE_HOSTS = (
     "shop.ktw.co.th",
     "ktw.co.th",
     "iili.io",
+    "i.ibb.co",
     "pomf2.lain.la",
     "pixhost.to",
     "cf.shopee.co.th",
