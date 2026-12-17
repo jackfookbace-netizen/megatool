@@ -1843,6 +1843,15 @@ def test_cloudinary_tier0_signed_upload_and_url_parsing(tmp_path):
         assert captured["data"]["signature"] == expected_sig
         assert image_service._is_trusted_permanent_cdn_url(out) is True
         assert shopee_service._is_valid_external_shopee_url(out) is True
+        # 3. Verify legacy slow hosts auto-upgrade when Cloudinary is active, while fast CDNs stay instant hits
+        assert image_service._is_reusable_cached_cdn_url(out) is True
+        assert image_service._is_reusable_cached_cdn_url("https://iili.io/abc123.jpg") is True
+        assert image_service._is_reusable_cached_cdn_url("https://img1.pixhost.to/images/123/test.jpg") is False
+        assert image_service._is_reusable_cached_cdn_url("https://pomf2.lain.la/f/test.jpg") is False
+
+    with patch.dict(os.environ, {"CLOUDINARY_CLOUD_NAME": "", "CLOUDINARY_API_KEY": "", "CLOUDINARY_API_SECRET": "", "CLOUDINARY_URL": ""}, clear=False):
+        assert image_service._is_reusable_cached_cdn_url("https://img1.pixhost.to/images/123/test.jpg") is True
+        assert image_service._is_reusable_cached_cdn_url("https://pomf2.lain.la/f/test.jpg") is True
 
 
 

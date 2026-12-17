@@ -1669,15 +1669,28 @@ def _is_trusted_permanent_cdn_url(url: str) -> bool:
     )
 
 
+def _is_reusable_cached_cdn_url(url: str) -> bool:
+    """When Cloudinary Tier-0 is configured, auto-upgrade legacy slow fallback URLs
+    (pixhost.to / pomf2.lain.la) to fast <=580KB Cloudinary URLs on next export,
+    while preserving instant 0s cache hits for res.cloudinary.com / iili.io / i.ibb.co."""
+    if not _is_trusted_permanent_cdn_url(url):
+        return False
+    if _get_cloudinary_credentials()[0]:
+        ul = str(url).strip().lower()
+        if ("pixhost.to/" in ul) or ("pomf2.lain.la/" in ul):
+            return False
+    return True
+
+
 def get_cached_cdn_url(filename: str):
-    """Returns cached permanent CDN URL (iili.io / pomf2.lain.la / pixhost.to) without touching disk or Pillow."""
+    """Returns cached permanent CDN URL without touching disk or Pillow."""
     if not filename:
         return None
     _ensure_cdn_db_hydrated()
     cache_key = os.path.basename(str(filename).split("?")[0])
     with _CACHE_LOCK:
         cached_url = _MEM_CACHE.get(cache_key)
-        if _is_trusted_permanent_cdn_url(cached_url):
+        if _is_reusable_cached_cdn_url(cached_url):
             return cached_url
     return None
 
@@ -1910,12 +1923,12 @@ def upload_to_cdn(image_path, max_retries=2, force=False, fast_fail=False, timeo
 
     _ensure_cdn_db_hydrated()
 
-    # Check in-memory/Neon cache first (instant 0.0001s)
+    # Check in-memory/Neon cache first (instant 0.0001s; auto-upgrades legacy pixhost/pomf2 when Cloudinary is active)
     cache_key = os.path.basename(image_path)
     if not force:
         with _CACHE_LOCK:
             cached_url = _MEM_CACHE.get(cache_key)
-            if _is_trusted_permanent_cdn_url(cached_url):
+            if _is_reusable_cached_cdn_url(cached_url):
                 return cached_url
 
     url = 'https://freeimage.host/api/1/upload'
