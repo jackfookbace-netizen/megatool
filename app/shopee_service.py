@@ -597,13 +597,24 @@ def export_shopee_batch(
             ('AM', 'channel_id.70074|0|0'),
         ]
 
-    def apply_shipping_channels(cells_dict, weight_kg=1.0):
-        """Enables Standard Delivery (7000) for <=20kg, and Standard Delivery Bulky (7001) for >20kg."""
-        is_bulky = float(weight_kg or 1.0) > 20.0
-        preferred_prefix = 'channel_id.7001' if is_bulky else 'channel_id.7000'
+    def apply_shipping_channels(cells_dict, weight_kg=1.0, enable_both_std_and_bulky=False, force_bulky=None):
+        """
+        Enables Shopee shipping channels cleanly:
+        - Single <=20kg or all-standard group: Standard Delivery (7000) = เปิด, Bulky (7001) = ปิด
+        - Single >20kg or all-bulky group:    Standard Delivery (7000) = ปิด,  Bulky (7001) = เปิด
+        - Mixed-weight variation group (has BOTH <=20kg and >20kg models):
+            BOTH 7000 & 7001 = เปิด on ALL rows so Shopee's product-level channel validator
+            (code 333500007: models with no valid channels) validates every model!
+        """
+        if enable_both_std_and_bulky:
+            enabled_prefixes = ('channel_id.7000', 'channel_id.7001')
+        else:
+            is_bulky = bool(force_bulky) if force_bulky is not None else (float(weight_kg or 1.0) > 20.0)
+            enabled_prefixes = ('channel_id.7001',) if is_bulky else ('channel_id.7000',)
+
         has_enabled = False
         for col_let, hdr_key in shipping_channel_cols:
-            if hdr_key.startswith(preferred_prefix + '|') or hdr_key == preferred_prefix:
+            if any(hdr_key.startswith(pref + '|') or hdr_key == pref for pref in enabled_prefixes):
                 cells_dict[col_let] = ('s', "เปิด")
                 has_enabled = True
             else:
@@ -981,6 +992,13 @@ def export_shopee_batch(
         if len(clean_var_tier) > 14:
             clean_var_tier = clean_var_tier[:14]
 
+        # Compute product-level shipping channels across ALL variations in this group so Shopee
+        # NEVER rejects mixed-weight groups with code 333500007 ("models with no valid channels error").
+        group_has_bulky = any(float(p.get('weight_kg') or 1.0) > 20.0 for p in processed_items)
+        group_has_standard = any(float(p.get('weight_kg') or 1.0) <= 20.0 for p in processed_items)
+        group_mixed_channels = bool(group_has_bulky and group_has_standard)
+        group_all_bulky = bool(group_has_bulky and not group_has_standard)
+
         # Guarantee unique option names in Column L (Shopee rejects duplicate variation option names!)
         used_opt_names = set()
         r_num = start_r_num
@@ -1021,7 +1039,12 @@ def export_shopee_batch(
             cells['AF'] = ('n', int(p_item['length_cm']))
             cells['AG'] = ('n', int(p_item['width_cm']))
             cells['AH'] = ('n', int(p_item['height_cm']))
-            apply_shipping_channels(cells, weight_kg=p_item['weight_kg'])
+            apply_shipping_channels(
+                cells,
+                weight_kg=p_item['weight_kg'],
+                enable_both_std_and_bulky=group_mixed_channels,
+                force_bulky=group_all_bulky,
+            )
 
             append_sorted_cells(row_elem, cells, r_num)
             sheet_data.append(row_elem)

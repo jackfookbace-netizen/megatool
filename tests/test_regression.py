@@ -808,10 +808,10 @@ def test_export_shopee_batch_end_to_end_ooxml_validation(tmp_path):
                 opt = str(rmap.get("L") or "").strip()
                 assert opt != ""
                 var_option_names.append(opt)
-            if sku_val == "TEST-VAR-2":
-                # >20kg bulky item must enable Bulky shipping (channel_id.7001) and disable standard (7000)
+                # Mixed-weight variation group (<=20kg + >20kg) MUST enable BOTH Standard (7000) and Bulky (7001)
+                # on ALL variation rows so Shopee never rejects with code 333500007 ("models with no valid channels")!
+                assert rmap.get(col_std_7000) == "เปิด"
                 assert rmap.get(col_bulky_7001) == "เปิด"
-                assert rmap.get(col_std_7000) == "ปิด"
                 bulky_checked = True
             if sku_val == "TEST-SINGLE-1":
                 assert rmap.get(col_std_7000) == "เปิด"
