@@ -26,7 +26,7 @@ PIL_RENDER_SEMAPHORE = threading.Semaphore(
 )
 _HERO_CACHE_LOCK = threading.Lock()
 _RAW_IMG_CACHE_LOCK = threading.Lock()
-_IMG_CACHE_MAX_ITEMS = 1 if os.environ.get("RENDER") else 2
+_IMG_CACHE_MAX_ITEMS = 0 if os.environ.get("RENDER") else 2
 
 
 def _trim_linux_heap():
@@ -45,7 +45,7 @@ def clear_image_caches(clear_static_frames: bool = False):
         _HERO_PRODUCT_CACHE.clear()
     with _RAW_IMG_CACHE_LOCK:
         _RAW_IMG_CACHE.clear()
-    if clear_static_frames or os.environ.get("RENDER"):
+    if clear_static_frames:
         try:
             with _STATIC_FRAME_LOCK:
                 _STATIC_FRAME_CACHE.clear()
@@ -594,11 +594,12 @@ def _get_prepared_hero_product(raw_img_path_or_url, hd_s):
         print(f"Contact shadow skipped: {e}")
 
     res_tuple = (resized_prod, shadow_img, pos_x, pos_y, sh_x, sh_y)
-    with _HERO_CACHE_LOCK:
-        _HERO_PRODUCT_CACHE[cache_key] = res_tuple
-        _HERO_PRODUCT_CACHE.move_to_end(cache_key)
-        while len(_HERO_PRODUCT_CACHE) > _IMG_CACHE_MAX_ITEMS:
-            _HERO_PRODUCT_CACHE.popitem(last=False)
+    if _IMG_CACHE_MAX_ITEMS > 0:
+        with _HERO_CACHE_LOCK:
+            _HERO_PRODUCT_CACHE[cache_key] = res_tuple
+            _HERO_PRODUCT_CACHE.move_to_end(cache_key)
+            while len(_HERO_PRODUCT_CACHE) > _IMG_CACHE_MAX_ITEMS:
+                _HERO_PRODUCT_CACHE.popitem(last=False)
     return res_tuple
 
 def generate_auto_spec_cover(
@@ -2073,10 +2074,11 @@ def fetch_image_safe(url_or_path):
         if not _is_safe_remote_image_url(raw_str):
             raise ValueError(f"Blocked disallowed remote image URL: {raw_str}")
         cache_key = raw_str
-        with _RAW_IMG_CACHE_LOCK:
-            if cache_key in _RAW_IMG_CACHE:
-                _RAW_IMG_CACHE.move_to_end(cache_key)
-                return _RAW_IMG_CACHE[cache_key].copy()
+        if _IMG_CACHE_MAX_ITEMS > 0:
+            with _RAW_IMG_CACHE_LOCK:
+                if cache_key in _RAW_IMG_CACHE:
+                    _RAW_IMG_CACHE.move_to_end(cache_key)
+                    return _RAW_IMG_CACHE[cache_key].copy()
 
         last_err = None
         last_status = 'unknown'
@@ -2090,6 +2092,8 @@ def fetch_image_safe(url_or_path):
                         if max(im_opened.size) > 2400:
                             im_opened.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
                         im_rgba = im_opened.convert('RGBA')
+                    if _IMG_CACHE_MAX_ITEMS <= 0:
+                        return im_rgba
                     with _RAW_IMG_CACHE_LOCK:
                         _RAW_IMG_CACHE[cache_key] = im_rgba
                         _RAW_IMG_CACHE.move_to_end(cache_key)

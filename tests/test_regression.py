@@ -1767,6 +1767,50 @@ def test_upload_to_cdn_round_robin_fallback_and_imgbb_tier(tmp_path):
         image_service._CDN_FAIL_STREAK = 0
 
 
+def test_export_prepare_item_endpoint_auth_and_cache_reuse(client, auth_headers):
+    """Verify POST /api/export/prepare-item enforces auth and pre-warms exact CDN cache keys
+    so Phase 2 export finishes instantly without re-rendering."""
+    # Unauthenticated -> 401
+    r_unauth = client.post("/api/export/prepare-item", json={"item": {"sku": "PREP-1", "price": 500}})
+    assert r_unauth.status_code == 401
+
+    fake_detail = {
+        "code": "PREP-1",
+        "name": "POLO เครื่องเป่าลม PREP-1",
+        "manufacturer": "POLO",
+        "price": {"value": 300},
+        "stock": {"stockLevel": 10},
+    }
+    raw_urls = ["https://shop.ktw.co.th/prep1_a.jpg", "https://shop.ktw.co.th/prep1_b.jpg"]
+    with patch.object(shopee_service, "get_product_detail", return_value=fake_detail), \
+         patch.object(shopee_service, "extract_product_images", return_value=raw_urls), \
+         patch.object(shopee_service, "_process_single_image", side_effect=lambda u, idx, *a, **kw: (idx, f"https://iili.io/prep_{idx}.jpg")) as m_proc, \
+         patch.object(shopee_service, "flush_cdn_cache_to_db", return_value=None) as m_flush:
+        r_ok = client.post(
+            "/api/export/prepare-item",
+            json={
+                "item": {
+                    "sku": "PREP-1",
+                    "price": 500,
+                    "selected_image": raw_urls[0],
+                    "selected_images": raw_urls,
+                    "use_template": True,
+                },
+                "shop_id": "shop_1",
+            },
+            headers=auth_headers,
+        )
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["success"] is True
+        assert body["sku"] == "PREP-1"
+        assert body["prepared_images"] == 2
+        assert body["total_images"] == 2
+        assert m_proc.call_count == 2
+        assert m_flush.called
+
+
+
 
 
 

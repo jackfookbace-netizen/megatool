@@ -35,7 +35,7 @@ from app.image_service import (
     reload_cdn_cache_from_db, invalidate_cdn_cache, flush_cdn_cache_to_db,
     get_cached_cdn_url, clear_image_caches, PIL_RENDER_SEMAPHORE
 )
-from app.shopee_service import export_shopee_batch
+from app.shopee_service import export_shopee_batch, prepare_single_export_item
 from app.auth_service import verify_user, create_token, verify_token
 from app.shop_service import get_all_shops, get_shop, save_shop
 from app.listed_service import (
@@ -2153,6 +2153,23 @@ def _build_content_disposition(safe_name: str) -> str:
     ascii_name = re.sub(r'[^a-zA-Z0-9._-]', '_', safe_name) or "Shopee_Export.xlsx"
     encoded = urllib.parse.quote(safe_name)
     return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
+
+
+class PrepareExportItemRequest(BaseModel):
+    item: ExportItem
+    shop_id: Optional[str] = "shop_1"
+    shop_name: Optional[str] = None
+
+
+@app.post("/api/export/prepare-item")
+def api_export_prepare_item(req: PrepareExportItemRequest, request: Request, authorization: Optional[str] = Header(None)):
+    """Prepares & caches 1 SKU's images to permanent CDN + Neon so large batch exports never OOM or 404."""
+    require_auth(request, authorization)
+    sid = req.shop_id or "shop_1"
+    target_shop = get_shop(sid)
+    eff_shop_name = req.shop_name or target_shop.get("brand_display") or "MEGATOOL"
+    res = prepare_single_export_item(req.item.dict(), shop_name=eff_shop_name, shop_id=sid)
+    return res
 
 
 @app.post("/api/export")

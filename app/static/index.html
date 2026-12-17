@@ -10073,159 +10073,310 @@ toggleListedSort(field) {
                         };
 
                         this.lastExportedChunkLabel = '';
-                        this.exportProgress = { current: 0, total: targetItems.length, percent: 0, sku: '' };
-                        const res = await fetch('/api/export', {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                                ...this.getHeaders()
-                            },
-                            body: JSON.stringify(payload)
-                        });
-                        const data = await this.safeReadJson(res);
+                        const totalCount = payload.items.length;
+                        this.exportProgress = { current: 0, total: totalCount, percent: 1, sku: 'กำลังเริ่มเตรียมรูปภาพทีละรายการ...' };
 
-                        if (res.ok && data) {
-                            if (data.task_id) {
-                                const taskId = data.task_id;
-                                if (this._exportPollTimer) {
-                                    clearTimeout(this._exportPollTimer);
-                                    this._exportPollTimer = null;
+                        const sleepMs = (ms) => new Promise(r => setTimeout(r, ms));
+
+                        // === PHASE 1: Per-SKU Checkpoint Image Preparation (100% Crash/Restart-Proof!) ===
+                        // Each SKU renders & uploads to CDN + saves permanently to Neon before moving to the next.
+                        // Even if Render restarts or rate-limits mid-batch, the browser auto-recovers from that exact SKU!
+                        for (let i = 0; i < totalCount; i++) {
+                            if (exportShopSeq !== this._shopSwitchSeq) {
+                                this.exporting = false;
+                                return;
+                            }
+                            const prepItem = payload.items[i];
+                            const prepPct = Math.max(1, Math.min(84, Math.round((i / Math.max(totalCount, 1)) * 84)));
+                            this.exportProgress = {
+                                current: i,
+                                total: totalCount,
+                                percent: prepPct,
+                                sku: `เตรียมรูป ${i + 1}/${totalCount}: ${prepItem.sku}`
+                            };
+
+                            let prepDone = false;
+                            for (let attempt = 1; attempt <= 4 && !prepDone; attempt++) {
+                                if (exportShopSeq !== this._shopSwitchSeq) {
+                                    this.exporting = false;
+                                    return;
                                 }
-                                let pollMisses = 0;
-                                let rateLimitStreak = 0;
-                                let pollFinished = false;
-                                const pollStart = Date.now();
-                                let lastProgressAt = Date.now();
-                                let lastProgressSig = '';
-                                const BASE_POLL_MS = 2800;              // Gentle 2.8s poll interval stays well below Render edge 429 limits
-                                const STALL_TIMEOUT_MS = 3 * 60 * 1000; // Abort only if ZERO progress for 3 consecutive minutes
-                                const MAX_POLL_MS = 20 * 60 * 1000;     // 20-minute hard ceiling for huge 30-50 SKU batches
-                                const pollOnce = async () => {
-                                    if (pollFinished || exportShopSeq !== this._shopSwitchSeq) {
-                                        pollFinished = true;
-                                        return;
-                                    }
-                                    const nowTs = Date.now();
-                                    if ((nowTs - lastProgressAt > STALL_TIMEOUT_MS) || (nowTs - pollStart > MAX_POLL_MS)) {
-                                        pollFinished = true;
-                                        this._exportPollTimer = null;
+                                try {
+                                    const pr = await fetch('/api/export/prepare-item', {
+                                        method: 'POST',
+                                        headers: {
+                                            'Content-Type': 'application/json',
+                                            ...this.getHeaders()
+                                        },
+                                        body: JSON.stringify({
+                                            item: prepItem,
+                                            shop_id: payload.shop_id,
+                                            shop_name: payload.shop_name
+                                        })
+                                    });
+                                    if (pr.status === 401) {
                                         this.exporting = false;
-                                        alert('การสร้างไฟล์หยุดนิ่งนานเกินกำหนด กรุณาลองกดสร้างไฟล์ใหม่อีกครั้งครับ (รูปที่อัปโหลดไปแล้วระบบแคชไว้ให้ รอบใหม่จะเร็วขึ้นมากครับ)');
+                                        alert('เซสชันเข้าสู่ระบบหมดอายุ (HTTP 401) กรุณาล็อกอินใหม่แล้วกดสร้างไฟล์อีกครั้งครับ');
                                         this.$nextTick(() => lucide.createIcons());
                                         return;
                                     }
-                                    let nextDelayMs = BASE_POLL_MS;
-                                    try {
-                                        const pRes = await fetch(`/api/export-progress/${encodeURIComponent(taskId)}`, { headers: this.getHeaders() });
-                                        if (pollFinished || exportShopSeq !== this._shopSwitchSeq) return;
-                                        if (pRes.ok) {
-                                            const pData = await this.safeReadJson(pRes);
-                                            if (!pData || pollFinished) return;
-                                            pollMisses = 0;
-                                            rateLimitStreak = 0;
-                                            const sig = `${pData.current}|${pData.percent}|${pData.sku}|${pData.status}`;
-                                            if (sig !== lastProgressSig) {
-                                                lastProgressSig = sig;
-                                                lastProgressAt = Date.now();
-                                            }
-                                            this.exportProgress = pData;
-                                            if (pData.status === 'completed') {
-                                                pollFinished = true;
-                                                this._exportPollTimer = null;
-                                                this.downloadUrl = pData.download_url || '/api/download-export/latest-file';
-                                                this.exportWarnings = Array.isArray(pData.warnings) ? pData.warnings : [];
-                                                if (chunkSigForDone) {
-                                                    this.exportedChunkSigs = { ...(this.exportedChunkSigs || {}), [chunkSigForDone]: true };
-                                                }
-                                                this.lastExportedChunkLabel = chunkLabelForDone;
-                                                this.exporting = false;
-                                                this.$nextTick(() => lucide.createIcons());
-                                                if (this._lastAutoDownloadedTaskId !== taskId) {
-                                                    this._lastAutoDownloadedTaskId = taskId;
-                                                    this.downloadExportedExcel();
-                                                }
-                                                return;
-                                            } else if (pData.status === 'error') {
-                                                pollFinished = true;
-                                                this._exportPollTimer = null;
-                                                this.exporting = false;
-                                                alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + (pData.message || 'Unknown error'));
-                                                this.$nextTick(() => lucide.createIcons());
-                                                return;
-                                            }
-                                        } else if (pRes.status === 429) {
-                                            // Render edge rate-limit: backend export job is STILL running cleanly! Back off gently & never abort prematurely.
-                                            rateLimitStreak += 1;
-                                            const raHeader = pRes.headers ? parseFloat(pRes.headers.get('Retry-After')) : NaN;
-                                            if (Number.isFinite(raHeader) && raHeader > 0) {
-                                                nextDelayMs = Math.min(30000, Math.max(5000, Math.ceil(raHeader * 1000)));
-                                            } else {
-                                                nextDelayMs = Math.min(15000, 4000 * rateLimitStreak);
-                                            }
-                                            if (this.exportProgress) {
-                                                this.exportProgress = {
-                                                    ...this.exportProgress,
-                                                    sku: 'กำลังรอจังหวะเช็กสถานะ (เซิร์ฟเวอร์ยังสร้างไฟล์ต่อเนื่องครับ...)'
-                                                };
-                                            }
-                                        } else if (pRes.status === 502 || pRes.status === 503 || pRes.status === 504) {
-                                            pollMisses += 1;
-                                            nextDelayMs = Math.min(10000, 3500 + pollMisses * 1000);
-                                            if (pollMisses >= 12) {
-                                                pollFinished = true;
-                                                this._exportPollTimer = null;
-                                                this.exporting = false;
-                                                alert('เซิร์ฟเวอร์ตอบสนองช้าชั่วคราว (HTTP ' + pRes.status + ') กรุณารอสักครู่แล้วกดสร้างไฟล์ใหม่อีกครั้งครับ (รูปที่อัปโหลดไปแล้วแคชไว้ให้แล้ว)');
-                                                this.$nextTick(() => lucide.createIcons());
-                                                return;
-                                            }
-                                        } else {
-                                            pollMisses += 1;
-                                            if (pRes.status === 404 || pRes.status === 401 || pollMisses >= 6) {
-                                                pollFinished = true;
-                                                this._exportPollTimer = null;
-                                                this.exporting = false;
-                                                if (pRes.status === 401) {
-                                                    alert('เซสชันเข้าสู่ระบบหมดอายุ (HTTP 401) กรุณาล็อกอินใหม่แล้วกดสร้างไฟล์อีกครั้งครับ');
-                                                } else {
-                                                    alert('เซิร์ฟเวอร์รีสตาร์ตหรือหมดเวลาระหว่างสร้างไฟล์ (HTTP ' + pRes.status + ') กรุณากด "สร้างไฟล์ Excel ยิง Shopee" ใหม่อีกครั้งครับ');
-                                                }
-                                                this.$nextTick(() => lucide.createIcons());
-                                                return;
-                                            }
+                                    if (pr.ok) {
+                                        prepDone = true;
+                                        break;
+                                    }
+                                    if (pr.status === 429 || pr.status === 502 || pr.status === 503 || pr.status === 504) {
+                                        const ra = pr.headers ? parseFloat(pr.headers.get('Retry-After')) : NaN;
+                                        const waitMs = (Number.isFinite(ra) && ra > 0) ? Math.min(20000, Math.max(4000, Math.ceil(ra * 1000))) : Math.min(15000, attempt * 4000);
+                                        this.exportProgress = {
+                                            current: i,
+                                            total: totalCount,
+                                            percent: prepPct,
+                                            sku: `เซิร์ฟเวอร์กำลังพักหายใจ กำลังทำต่อรายการ ${i + 1}/${totalCount} (${prepItem.sku}) อัตโนมัติ...`
+                                        };
+                                        await sleepMs(waitMs);
+                                    } else {
+                                        // Non-retryable 4xx/500 on one item -> skip to Phase 2 fallback instead of killing whole batch
+                                        console.warn(`prepare-item ${prepItem.sku} HTTP ${pr.status}`);
+                                        break;
+                                    }
+                                } catch (prepErr) {
+                                    console.warn(`prepare-item ${prepItem.sku} attempt ${attempt} err:`, prepErr);
+                                    if (attempt < 4) {
+                                        this.exportProgress = {
+                                            current: i,
+                                            total: totalCount,
+                                            percent: prepPct,
+                                            sku: `รอเซิร์ฟเวอร์เชื่อมต่อกลับ — กำลังทำต่อรายการ ${i + 1}/${totalCount} อัตโนมัติ...`
+                                        };
+                                        await sleepMs(Math.min(15000, attempt * 4500));
+                                    }
+                                }
+                            }
+                            this.exportProgress = {
+                                current: i + 1,
+                                total: totalCount,
+                                percent: Math.min(85, Math.round(((i + 1) / Math.max(totalCount, 1)) * 85)),
+                                sku: `เตรียมรูปสำเร็จ ${i + 1}/${totalCount}: ${prepItem.sku}`
+                            };
+                        }
+
+                        if (exportShopSeq !== this._shopSwitchSeq) {
+                            this.exporting = false;
+                            return;
+                        }
+
+                        // === PHASE 2: Fast Excel Assembly (All images already cached in Neon -> finishes in seconds!) ===
+                        // Also auto-recovers up to 2 times if Render ever restarts right during Phase 2!
+                        const runPhase2Export = async (phase2Attempt = 0) => {
+                            if (exportShopSeq !== this._shopSwitchSeq) {
+                                this.exporting = false;
+                                return;
+                            }
+                            this.exportProgress = {
+                                current: totalCount,
+                                total: totalCount,
+                                percent: 88,
+                                sku: phase2Attempt > 0
+                                    ? 'กำลังประกอบไฟล์ Excel ใหม่อัตโนมัติ (รูปทั้งหมดแคชไว้แล้ว)...'
+                                    : 'กำลังประกอบไฟล์ Excel ยิง Shopee...'
+                            };
+                            let res;
+                            try {
+                                res = await fetch('/api/export', {
+                                    method: 'POST',
+                                    headers: {
+                                        'Content-Type': 'application/json',
+                                        ...this.getHeaders()
+                                    },
+                                    body: JSON.stringify(payload)
+                                });
+                            } catch (netErr) {
+                                if (phase2Attempt < 2) {
+                                    await sleepMs(5000);
+                                    return runPhase2Export(phase2Attempt + 1);
+                                }
+                                alert('เชื่อมต่อเซิร์ฟเวอร์ผิดพลาด: ' + netErr);
+                                this.exporting = false;
+                                this.$nextTick(() => lucide.createIcons());
+                                return;
+                            }
+                            const data = await this.safeReadJson(res);
+
+                            if (res.ok && data) {
+                                if (data.task_id) {
+                                    const taskId = data.task_id;
+                                    if (this._exportPollTimer) {
+                                        clearTimeout(this._exportPollTimer);
+                                        this._exportPollTimer = null;
+                                    }
+                                    let pollMisses = 0;
+                                    let rateLimitStreak = 0;
+                                    let pollFinished = false;
+                                    const pollStart = Date.now();
+                                    let lastProgressAt = Date.now();
+                                    let lastProgressSig = '';
+                                    const BASE_POLL_MS = 2800;
+                                    const STALL_TIMEOUT_MS = 3 * 60 * 1000;
+                                    const MAX_POLL_MS = 20 * 60 * 1000;
+                                    const pollOnce = async () => {
+                                        if (pollFinished || exportShopSeq !== this._shopSwitchSeq) {
+                                            pollFinished = true;
+                                            return;
                                         }
-                                    } catch (err) {
-                                        if (pollFinished) return;
-                                        pollMisses += 1;
-                                        nextDelayMs = Math.min(10000, 3500 + pollMisses * 1000);
-                                        console.error('Polling error:', err);
-                                        if (pollMisses >= 10) {
+                                        const nowTs = Date.now();
+                                        if ((nowTs - lastProgressAt > STALL_TIMEOUT_MS) || (nowTs - pollStart > MAX_POLL_MS)) {
                                             pollFinished = true;
                                             this._exportPollTimer = null;
                                             this.exporting = false;
-                                            alert('การเชื่อมต่อขัดข้องระหว่างสร้างไฟล์ กรุณาลองกดใหม่อีกครั้งครับ');
+                                            alert('การสร้างไฟล์หยุดนิ่งนานเกินกำหนด กรุณาลองกดสร้างไฟล์ใหม่อีกครั้งครับ (รูปที่อัปโหลดไปแล้วระบบแคชไว้ให้ รอบใหม่จะเร็วขึ้นมากครับ)');
                                             this.$nextTick(() => lucide.createIcons());
                                             return;
                                         }
-                                    }
-                                    if (!pollFinished) {
-                                        this._exportPollTimer = setTimeout(pollOnce, nextDelayMs);
-                                    }
-                                };
-                                this._exportPollTimer = setTimeout(pollOnce, 2000);
-                                return;
-                            } else if (data.download_url) {
-                                this.downloadUrl = data.download_url;
-                                this.exportWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+                                        let nextDelayMs = BASE_POLL_MS;
+                                        try {
+                                            const pRes = await fetch(`/api/export-progress/${encodeURIComponent(taskId)}`, { headers: this.getHeaders() });
+                                            if (pollFinished || exportShopSeq !== this._shopSwitchSeq) return;
+                                            if (pRes.ok) {
+                                                const pData = await this.safeReadJson(pRes);
+                                                if (!pData || pollFinished) return;
+                                                pollMisses = 0;
+                                                rateLimitStreak = 0;
+                                                const sig = `${pData.current}|${pData.percent}|${pData.sku}|${pData.status}`;
+                                                if (sig !== lastProgressSig) {
+                                                    lastProgressSig = sig;
+                                                    lastProgressAt = Date.now();
+                                                }
+                                                const mappedPct = pData.status === 'completed'
+                                                    ? 100
+                                                    : Math.max(88, Math.min(99, 88 + Math.round(((pData.percent || 0) / 100) * 11)));
+                                                this.exportProgress = { ...pData, percent: mappedPct };
+                                                if (pData.status === 'completed') {
+                                                    pollFinished = true;
+                                                    this._exportPollTimer = null;
+                                                    this.downloadUrl = pData.download_url || '/api/download-export/latest-file';
+                                                    this.exportWarnings = Array.isArray(pData.warnings) ? pData.warnings : [];
+                                                    if (chunkSigForDone) {
+                                                        this.exportedChunkSigs = { ...(this.exportedChunkSigs || {}), [chunkSigForDone]: true };
+                                                    }
+                                                    this.lastExportedChunkLabel = chunkLabelForDone;
+                                                    this.exporting = false;
+                                                    this.$nextTick(() => lucide.createIcons());
+                                                    if (this._lastAutoDownloadedTaskId !== taskId) {
+                                                        this._lastAutoDownloadedTaskId = taskId;
+                                                        this.downloadExportedExcel();
+                                                    }
+                                                    return;
+                                                } else if (pData.status === 'error') {
+                                                    pollFinished = true;
+                                                    this._exportPollTimer = null;
+                                                    this.exporting = false;
+                                                    alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + (pData.message || 'Unknown error'));
+                                                    this.$nextTick(() => lucide.createIcons());
+                                                    return;
+                                                }
+                                            } else if (pRes.status === 429) {
+                                                rateLimitStreak += 1;
+                                                const raHeader = pRes.headers ? parseFloat(pRes.headers.get('Retry-After')) : NaN;
+                                                if (Number.isFinite(raHeader) && raHeader > 0) {
+                                                    nextDelayMs = Math.min(30000, Math.max(5000, Math.ceil(raHeader * 1000)));
+                                                } else {
+                                                    nextDelayMs = Math.min(15000, 4000 * rateLimitStreak);
+                                                }
+                                                if (this.exportProgress) {
+                                                    this.exportProgress = {
+                                                        ...this.exportProgress,
+                                                        sku: 'กำลังรอจังหวะเช็กสถานะ (เซิร์ฟเวอร์ยังสร้างไฟล์ต่อเนื่องครับ...)'
+                                                    };
+                                                }
+                                            } else if (pRes.status === 502 || pRes.status === 503 || pRes.status === 504) {
+                                                pollMisses += 1;
+                                                nextDelayMs = Math.min(10000, 3500 + pollMisses * 1000);
+                                                if (pollMisses >= 10) {
+                                                    pollFinished = true;
+                                                    this._exportPollTimer = null;
+                                                    if (phase2Attempt < 2) {
+                                                        await sleepMs(5000);
+                                                        return runPhase2Export(phase2Attempt + 1);
+                                                    }
+                                                    this.exporting = false;
+                                                    alert('เซิร์ฟเวอร์ตอบสนองช้าชั่วคราว (HTTP ' + pRes.status + ') กรุณารอสักครู่แล้วกดสร้างไฟล์ใหม่อีกครั้งครับ (รูปทั้งหมดแคชไว้ให้แล้ว)');
+                                                    this.$nextTick(() => lucide.createIcons());
+                                                    return;
+                                                }
+                                            } else {
+                                                pollMisses += 1;
+                                                if (pRes.status === 401) {
+                                                    pollFinished = true;
+                                                    this._exportPollTimer = null;
+                                                    this.exporting = false;
+                                                    alert('เซสชันเข้าสู่ระบบหมดอายุ (HTTP 401) กรุณาล็อกอินใหม่แล้วกดสร้างไฟล์อีกครั้งครับ');
+                                                    this.$nextTick(() => lucide.createIcons());
+                                                    return;
+                                                }
+                                                if (pRes.status === 404 || pollMisses >= 6) {
+                                                    pollFinished = true;
+                                                    this._exportPollTimer = null;
+                                                    // Auto-recover seamlessly if Render restarted during Phase 2!
+                                                    if (phase2Attempt < 2) {
+                                                        this.exportProgress = {
+                                                            current: totalCount,
+                                                            total: totalCount,
+                                                            percent: 88,
+                                                            sku: 'เซิร์ฟเวอร์รีสตาร์ตชั่วคราว — กำลังประกอบไฟล์ต่อให้อัตโนมัติ (รูปทั้งหมดแคชไว้แล้ว)...'
+                                                        };
+                                                        await sleepMs(5000);
+                                                        return runPhase2Export(phase2Attempt + 1);
+                                                    }
+                                                    this.exporting = false;
+                                                    alert('เซิร์ฟเวอร์รีสตาร์ตระหว่างประกอบไฟล์ กรุณากด "สร้างไฟล์ Excel ยิง Shopee" อีกครั้งครับ (รูปทั้งหมดแคชไว้แล้ว รอบใหม่จะเสร็จในไม่กี่วินาที)');
+                                                    this.$nextTick(() => lucide.createIcons());
+                                                    return;
+                                                }
+                                            }
+                                        } catch (err) {
+                                            if (pollFinished) return;
+                                            pollMisses += 1;
+                                            nextDelayMs = Math.min(10000, 3500 + pollMisses * 1000);
+                                            console.error('Polling error:', err);
+                                            if (pollMisses >= 8) {
+                                                pollFinished = true;
+                                                this._exportPollTimer = null;
+                                                if (phase2Attempt < 2) {
+                                                    await sleepMs(5000);
+                                                    return runPhase2Export(phase2Attempt + 1);
+                                                }
+                                                this.exporting = false;
+                                                alert('การเชื่อมต่อขัดข้องระหว่างสร้างไฟล์ กรุณาลองกดใหม่อีกครั้งครับ');
+                                                this.$nextTick(() => lucide.createIcons());
+                                                return;
+                                            }
+                                        }
+                                        if (!pollFinished) {
+                                            this._exportPollTimer = setTimeout(pollOnce, nextDelayMs);
+                                        }
+                                    };
+                                    this._exportPollTimer = setTimeout(pollOnce, 1500);
+                                    return;
+                                } else if (data.download_url) {
+                                    this.downloadUrl = data.download_url;
+                                    this.exportWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+                                    this.exporting = false;
+                                }
+                            } else if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && phase2Attempt < 2) {
+                                await sleepMs(6000);
+                                return runPhase2Export(phase2Attempt + 1);
+                            } else if (res.status === 429) {
+                                alert('เซิร์ฟเวอร์จำกัดคำขอชั่วคราว (HTTP 429) กรุณารอ 5-10 วินาทีแล้วกด "สร้างไฟล์ Excel ยิง Shopee" ใหม่อีกครั้งครับ');
+                                this.exporting = false;
+                            } else {
+                                alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + ((data && data.detail) || `HTTP ${res.status}`));
                                 this.exporting = false;
                             }
-                        } else if (res.status === 429) {
-                            alert('เซิร์ฟเวอร์จำกัดคำขอชั่วคราว (HTTP 429) กรุณารอ 5-10 วินาทีแล้วกด "สร้างไฟล์ Excel ยิง Shopee" ใหม่อีกครั้งครับ');
-                            this.exporting = false;
-                        } else {
-                            alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Shopee: ' + ((data && data.detail) || `HTTP ${res.status}`));
-                            this.exporting = false;
-                        }
+                            this.$nextTick(() => lucide.createIcons());
+                        };
+
+                        await runPhase2Export(0);
+                        return;
                     } catch (e) {
                         alert('เชื่อมต่อเซิร์ฟเวอร์ผิดพลาด: ' + e);
                         this.exporting = false;

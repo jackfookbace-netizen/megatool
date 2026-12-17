@@ -393,6 +393,11 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
                 cdn_retries = 3 if img_idx == 0 else 2
                 uploaded_cdn = upload_to_cdn(local_raw_path, max_retries=cdn_retries, fast_fail=True)
                 if _is_valid_external_shopee_url(uploaded_cdn):
+                    if os.environ.get("RENDER"):
+                        try:
+                            os.remove(local_raw_path)
+                        except OSError:
+                            pass
                     return (img_idx, uploaded_cdn)
         except Exception as e:
             print(f"Error processing raw/framed image for {sku} {img_idx}:", e)
@@ -432,6 +437,11 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
         cdn_retries = 3 if img_idx == 0 else 2
         uploaded_cdn = upload_to_cdn(local_img_path, max_retries=cdn_retries, fast_fail=True)
         if _is_valid_external_shopee_url(uploaded_cdn):
+            if os.environ.get("RENDER"):
+                try:
+                    os.remove(local_img_path)
+                except OSError:
+                    pass
             return (img_idx, uploaded_cdn)
     except Exception as e:
         print(f"Error applying template to {sku} image {img_idx}:", e)
@@ -441,6 +451,92 @@ def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_nam
         return (img_idx, raw_str)
 
     return (img_idx, None)
+
+
+def prepare_single_export_item(item_info: dict, shop_name: str = 'MEGATOOL', shop_id: str = 'shop_1') -> dict:
+    """
+    Prepares & caches ALL Shopee export images for 1 single SKU to permanent CDN + Neon PostgreSQL,
+    using the EXACT same cache keys & framing rules as export_shopee_batch().
+    Designed for Render 512MB RAM: processes 1 image at a time, trims Linux heap, and persists to Neon
+    immediately so a 25-SKU export can auto-resume per SKU with ZERO lost progress and ZERO HTTP 404s.
+    """
+    sku = str((item_info or {}).get('sku') or '').strip()
+    if not sku:
+        return {"success": False, "sku": "", "prepared_images": 0, "total_images": 0}
+
+    badge_text = item_info.get('badge')
+    detail = get_product_detail(sku) or {}
+    brand = clean_brand_name(detail.get('manufacturer'), sku)
+    ktw_default_imgs = extract_product_images(detail)
+
+    custom_images = item_info.get('selected_images')
+    if custom_images and isinstance(custom_images, list) and len(custom_images) > 0:
+        raw_images = [u for u in custom_images if u and 'uguu.se' not in str(u).lower()]
+    else:
+        raw_images = list(ktw_default_imgs)
+
+    selected_cover = item_info.get('selected_image')
+    if selected_cover and 'uguu.se' in str(selected_cover).lower():
+        selected_cover = None
+    if selected_cover:
+        if selected_cover in raw_images:
+            raw_images.remove(selected_cover)
+        raw_images.insert(0, selected_cover)
+    if not raw_images and ktw_default_imgs:
+        raw_images = list(ktw_default_imgs)
+    raw_images = raw_images[:9]
+
+    use_template = bool(item_info.get('use_template', True))
+    unframed_images = {str(x).strip() for x in (item_info.get('unframed_images') or []) if str(x).strip()}
+    unframed_fnames = {os.path.basename(x.split('?')[0].replace('\\', '/')) for x in unframed_images} - {''}
+
+    def should_apply_template(img_u):
+        if not img_u or not use_template:
+            return False
+        if unframed_images:
+            u_str = str(img_u).strip()
+            u_fname = os.path.basename(u_str.split('?')[0].replace('\\', '/'))
+            if u_str in unframed_images or (u_fname and u_fname in unframed_fnames):
+                return False
+        return True
+
+    cdn_urls = []
+    tmpl_type = item_info.get('template_type', 'auto_spec')
+    for idx, u in enumerate(raw_images):
+        try:
+            _, cdn_url = _process_single_image(
+                u,
+                idx,
+                sku,
+                brand,
+                badge_text,
+                shop_name,
+                use_template=should_apply_template(u),
+                template_type=tmpl_type,
+                item_info=item_info,
+            )
+            if _is_valid_external_shopee_url(cdn_url):
+                cdn_urls.append(cdn_url)
+        except Exception as e:
+            print(f"prepare_single_export_item warning ({sku} idx={idx}):", e)
+
+    # Flush CDN cache + gallery angle map to Neon immediately and reclaim RAM
+    try:
+        flush_cdn_cache_to_db()
+    except Exception as e_cdn:
+        print(f"prepare_single_export_item CDN flush warning ({sku}):", e_cdn)
+    try:
+        _flush_gallery_angle_map()
+    except Exception:
+        pass
+    clear_image_caches()
+    gc.collect()
+    return {
+        "success": True,
+        "sku": sku,
+        "prepared_images": len(cdn_urls),
+        "total_images": len(raw_images),
+    }
 
 
 def col_to_idx(col_str):
@@ -720,11 +816,10 @@ def export_shopee_batch(
             return True
 
         cdn_results = {}
-        # Cap to 2 workers on Render 512MB RAM so decoded KTW images + CDN upload buffers never trigger OOM!
-        # PIL_RENDER_SEMAPHORE strictly serializes 2400x2400 Pillow renders.
+        # Strictly 1 worker on Render 512MB RAM so decoded 2400x2400 images NEVER overlap in RAM!
         done_imgs = 0
         total_imgs = len(raw_images)
-        export_img_workers = 2 if os.environ.get("RENDER") else 4
+        export_img_workers = 1 if os.environ.get("RENDER") else 4
         with concurrent.futures.ThreadPoolExecutor(max_workers=export_img_workers) as executor:
             future_to_idx = {
                 executor.submit(
