@@ -1810,6 +1810,42 @@ def test_export_prepare_item_endpoint_auth_and_cache_reuse(client, auth_headers)
         assert m_flush.called
 
 
+def test_cloudinary_tier0_signed_upload_and_url_parsing(tmp_path):
+    """Verify Cloudinary Tier-0 credentials parsing, SHA-1 signing, and priority routing before Freeimage."""
+    import hashlib
+    p = tmp_path / "cloud_test.jpg"
+    _make_sample_pil_image((400, 400)).save(p, "JPEG", quality=90)
+
+    # 1. Verify CLOUDINARY_URL parsing
+    with patch.dict(os.environ, {"CLOUDINARY_CLOUD_NAME": "", "CLOUDINARY_API_KEY": "", "CLOUDINARY_API_SECRET": "", "CLOUDINARY_URL": "cloudinary://mykey123:mysec456@mycloud789"}, clear=False):
+        assert image_service._get_cloudinary_credentials() == ("mycloud789", "mykey123", "mysec456")
+
+    # 2. Verify signed upload payload + Tier-0 routing ahead of Freeimage
+    captured = {}
+    class _MockClResp:
+        status_code = 200
+        text = "{}"
+        def json(self):
+            return {"secure_url": "https://res.cloudinary.com/mycloud789/image/upload/v1/megatool_shopee/cloud_test.jpg"}
+
+    def _fake_post(url, data=None, files=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["data"] = dict(data or {})
+        return _MockClResp()
+
+    with patch.dict(os.environ, {"CLOUDINARY_CLOUD_NAME": "mycloud789", "CLOUDINARY_API_KEY": "mykey123", "CLOUDINARY_API_SECRET": "mysec456"}, clear=False), \
+         patch.object(image_service._IMG_HTTP_SESSION, "post", side_effect=_fake_post):
+        out = image_service.upload_to_cdn(str(p), force=True, fast_fail=True)
+        assert out == "https://res.cloudinary.com/mycloud789/image/upload/v1/megatool_shopee/cloud_test.jpg"
+        assert captured["url"] == "https://api.cloudinary.com/v1_1/mycloud789/image/upload"
+        ts = captured["data"]["timestamp"]
+        expected_sig = hashlib.sha1(f"folder=megatool_shopee&overwrite=true&public_id=cloud_test&timestamp={ts}mysec456".encode("utf-8")).hexdigest()
+        assert captured["data"]["signature"] == expected_sig
+        assert image_service._is_trusted_permanent_cdn_url(out) is True
+        assert shopee_service._is_valid_external_shopee_url(out) is True
+
+
+
 
 
 

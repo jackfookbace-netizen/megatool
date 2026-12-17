@@ -169,8 +169,8 @@ def prioritize_variation_lines(desc_text: str, budget: int = 550) -> str:
 _SAVED_COVERS_LOCK = threading.Lock()
 
 def _persist_saved_cover_cdn_url(sku: str, fname: str, cdn_url: str):
-    """Thread-safe write-back of permanent Cloudflare CDN URL (iili.io / i.ibb.co) into saved_covers.json (Neon, all shop keys)."""
-    if not cdn_url or not any(h in str(cdn_url).lower() for h in ('iili.io/', 'i.ibb.co/')) or str(cdn_url).startswith('https://iili.io/njU'):
+    """Thread-safe write-back of permanent enterprise/Cloudflare CDN URL into saved_covers.json (Neon, all shop keys)."""
+    if not cdn_url or not any(h in str(cdn_url).lower() for h in ('res.cloudinary.com/', 'iili.io/', 'i.ibb.co/')) or str(cdn_url).startswith('https://iili.io/njU'):
         return
     with _SAVED_COVERS_LOCK:
         try:
@@ -195,8 +195,8 @@ def _persist_saved_cover_cdn_url(sku: str, fname: str, cdn_url: str):
 
 
 def _process_single_image(raw_img_url, img_idx, sku, brand, badge_text, shop_name, use_template=True, template_type="standard", item_info=None):
-    # Fast path: if already a valid permanent external CDN URL (iili.io / i.ibb.co / pomf2.lain.la / pixhost.to), return immediately!
-    if raw_img_url and any(h in str(raw_img_url).lower() for h in ('iili.io/', 'i.ibb.co/', 'pomf2.lain.la/f/', 'pixhost.to/images/')) and _is_valid_external_shopee_url(raw_img_url):
+    # Fast path: if already a valid permanent external CDN URL, return immediately!
+    if raw_img_url and any(h in str(raw_img_url).lower() for h in ('res.cloudinary.com/', 'iili.io/', 'i.ibb.co/', 'pomf2.lain.la/f/', 'pixhost.to/images/')) and _is_valid_external_shopee_url(raw_img_url):
         return (img_idx, str(raw_img_url).strip())
 
     raw_str = str(raw_img_url or "").strip()
