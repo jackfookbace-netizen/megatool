@@ -8788,7 +8788,10 @@ toggleListedSort(field) {
 
                     try {
                         let res = null;
-                        for (let attempt = 0; attempt < 2; attempt++) {
+                        for (let attempt = 0; attempt < 4; attempt++) {
+                            if (!this.showPreviewModal || !this.activePreviewItem || (this.activePreviewItem.sku || this.activePreviewItem.code) !== requestSku) {
+                                return;
+                            }
                             try {
                                 res = await fetch('/api/preview-cover', {
                                     method: 'POST',
@@ -8796,11 +8799,23 @@ toggleListedSort(field) {
                                     body: JSON.stringify(payload)
                                 });
                                 if (res && res.ok) break;
+                                if (res && res.status === 429 && attempt < 3) {
+                                    const ra = res.headers ? parseFloat(res.headers.get('Retry-After')) : NaN;
+                                    const waitMs = (Number.isFinite(ra) && ra > 0)
+                                        ? Math.min(12000, Math.max(3000, Math.ceil(ra * 1000)))
+                                        : [3000, 5000, 8000][attempt];
+                                    console.warn(`Preview cover HTTP 429 -> auto-retry ${attempt + 2}/4 in ${waitMs}ms`);
+                                    await new Promise(r => setTimeout(r, waitMs));
+                                    continue;
+                                }
+                                if (res && res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+                                    break;
+                                }
                             } catch (netErr) {
                                 console.warn('Preview cover attempt failed:', attempt + 1, netErr);
                             }
-                            if (attempt === 0) {
-                                await new Promise(r => setTimeout(r, 1500));
+                            if (attempt < 3) {
+                                await new Promise(r => setTimeout(r, 1800 * (attempt + 1)));
                             }
                         }
                         if (res && res.ok) {
@@ -9637,7 +9652,7 @@ toggleListedSort(field) {
                     return `/api/standard-frame-preview?url=${encodeURIComponent(rawUrl)}&shop_name=${encodeURIComponent(sName)}&badge_text=${encodeURIComponent(badge)}&v=std_v4_center`;
                 },
 
-                // Warm browser + Render disk cache in background (2 concurrent, gently staggered) so clicking angles stays instant without triggering Render HTTP 429
+                // Warm browser + Render disk cache gently in background (1 at a time, paused while generating cover) so clicking angles stays smooth without triggering Render HTTP 429
                 prefetchStandardFramePreviews(imgs, openSeq) {
                     if (!Array.isArray(imgs) || imgs.length === 0 || this.exporting) return;
                     const queue = [];
@@ -9646,27 +9661,30 @@ toggleListedSort(field) {
                         const pUrl = this.getStandardFramePreviewUrl(u);
                         if (pUrl && !this._preloadedPreviewUrls[pUrl]) {
                             queue.push(pUrl);
-                            if (queue.length >= 6) break;
+                            if (queue.length >= 4) break;
                         }
                     }
                     if (queue.length === 0) return;
-                    const maxConcurrent = 2;
                     let idx = 0;
                     const launchNext = () => {
                         if (openSeq !== this._coverModalOpenSeq || !this.showPreviewModal || this.exporting) return;
+                        if (this.generatingPreview) {
+                            setTimeout(launchNext, 900);
+                            return;
+                        }
                         if (idx >= queue.length) return;
                         const targetUrl = queue[idx++];
                         const im = new Image();
                         im.onload = () => {
                             this._preloadedPreviewUrls[targetUrl] = true;
-                            setTimeout(launchNext, 120);
+                            setTimeout(launchNext, 400);
                         };
-                        im.onerror = () => { setTimeout(launchNext, 250); };
+                        im.onerror = () => {
+                            // Stop background prefetch immediately if Render edge throttles/errors so user actions never hit 429
+                        };
                         im.src = targetUrl;
                     };
-                    for (let k = 0; k < Math.min(maxConcurrent, queue.length); k++) {
-                        setTimeout(launchNext, k * 150);
-                    }
+                    setTimeout(launchNext, 700);
                 },
 
                 getShopFrameOverlayUrl() {

@@ -1792,7 +1792,7 @@ def api_standard_frame_preview(
     if not clean_u:
         raise HTTPException(status_code=400, detail="Missing image URL")
 
-    ALLOWED_PREVIEW_HOSTS = {"shop.ktw.co.th", "iili.io", "freeimage.host", "uguu.se"}
+    ALLOWED_PREVIEW_HOSTS = {"shop.ktw.co.th", "res.cloudinary.com", "iili.io", "freeimage.host", "uguu.se"}
     if clean_u.startswith("/static/covers/"):
         local_src = _safe_cover_path(clean_u.split("/static/covers/", 1)[-1].split("?")[0])
         if not local_src or not os.path.exists(local_src):
